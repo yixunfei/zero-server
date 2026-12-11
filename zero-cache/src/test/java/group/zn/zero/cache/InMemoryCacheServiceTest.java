@@ -2,10 +2,15 @@ package group.zn.zero.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import group.zn.zero.core.error.ZeroException;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -118,5 +123,25 @@ class InMemoryCacheServiceTest {
         assertEquals(2, cache.snapshot().size());
         assertTrue(cache.get("b").toCompletableFuture().join().isPresent());
         assertTrue(cache.get("c").toCompletableFuture().join().isPresent());
+    }
+
+    @Test
+    void timeoutRetainsActualCapacityAndDiscardsLateValue() throws Exception {
+        var cache = cacheWithOneLoad(Duration.ofMillis(75));
+        var source = new CompletableFuture<Optional<String>>();
+        var waiting = cache.getOrLoad("first", key -> source).toCompletableFuture();
+        assertThrows(ExecutionException.class, () -> waiting.get(3, TimeUnit.SECONDS));
+        var next = CacheLoader.<String, String>sync(key -> Optional.of("new"));
+        var rejection = assertThrows(ZeroException.class, () -> cache.getOrLoad("second", next));
+        assertEquals(CacheErrorCode.BACKPRESSURE_REJECTED, rejection.errorCode());
+        assertFalse(source.isDone());
+        source.complete(Optional.of("late"));
+        assertTrue(cache.get("first").toCompletableFuture().join().isEmpty());
+        assertEquals(Optional.of("new"), cache.getOrLoad("second", next).toCompletableFuture().join());
+    }
+
+    private static InMemoryCacheService<String, String> cacheWithOneLoad(final Duration timeout) {
+        return new InMemoryCacheService<>(new CachePolicy(Duration.ofMinutes(1), Duration.ofMinutes(1),
+                Duration.ZERO, 8, 1, false, timeout, CachePolicy.DEFAULT_WRITE_TIMEOUT));
     }
 }

@@ -25,6 +25,15 @@ public enum CodegenErrorCode implements ErrorCode {
      */
     UNSUPPORTED_LANGUAGE("ZERO-CODEGEN-UNSUPPORTED-LANGUAGE", "unsupported codegen language"),
 
+    /** protoc 输入文件或 include 目录非法。 */
+    PROTOBUF_INPUT_INVALID("ZERO-CODEGEN-PROTOBUF-INPUT-INVALID", "invalid protobuf input"),
+
+    /** protoc 工具执行失败。 */
+    PROTOBUF_TOOL_FAILED("ZERO-CODEGEN-PROTOBUF-TOOL-FAILED", "protobuf compiler failed"),
+
+    /** protobuf 类型不能映射到 zeroServer DTO。 */
+    PROTOBUF_TYPE_UNSUPPORTED("ZERO-CODEGEN-PROTOBUF-TYPE-UNSUPPORTED", "unsupported protobuf type"),
+
     /**
      * 代码生成失败。
      */

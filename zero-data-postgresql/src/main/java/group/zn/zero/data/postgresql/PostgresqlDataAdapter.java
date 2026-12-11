@@ -15,6 +15,9 @@ import javax.sql.DataSource;
 /**
  * PostgreSQL 数据适配器。
  *
+ * <p>选择 repositoryFactoryForExistingTable 可接入已预置的表。
+ * 部署时应先应用表结构，再将 DataSource 和受管 IO 执行器交给仓库工厂。</p>
+ *
  * @author zn
  */
 public final class PostgresqlDataAdapter extends AbstractRepositoryAdapter {
@@ -67,6 +70,20 @@ public final class PostgresqlDataAdapter extends AbstractRepositoryAdapter {
                     metadata.namespace(), metadata.collection(), table, source);
             return observer == null ? store : new ObservedEnvelopeStore(store, observer);
         }, ioExecutor);
+    }
+
+    /**
+     * Creates repositories backed by a deployment-provisioned envelope table. Probes read access to the
+     * required columns once before returning. The caller owns the source and executor and provides
+     * bounded auto-commit connections. Closing the factory drains its active store operations.
+     */
+    public EnvelopeRepositoryFactory repositoryFactoryForExistingTable(
+            final DataSource source, final String tableName, final Executor ioExecutor) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(ioExecutor, "ioExecutor");
+        PostgresqlDriverEnvelopeStore.verifyExistingTable(source, tableName);
+        return new EnvelopeRepositoryFactory(metadata -> new PostgresqlDriverEnvelopeStore(
+                metadata.namespace(), metadata.collection(), tableName, source, false), ioExecutor);
     }
 
     /**

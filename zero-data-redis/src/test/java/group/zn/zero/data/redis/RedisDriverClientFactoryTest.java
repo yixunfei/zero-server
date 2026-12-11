@@ -17,6 +17,37 @@ import redis.clients.jedis.HostAndPort;
  */
 class RedisDriverClientFactoryTest {
 
+    /** 有界入口显式限制物理连接和借用等待，不启动后台池维护。 */
+    @Test
+    void boundedPoolShouldDeclareCapacityAndBorrowDeadline() {
+        var pool = RedisDriverClientFactory.boundedPoolConfig(Duration.ofMillis(1250), 4);
+        assertEquals(4, pool.getMaxTotal());
+        assertEquals(4, pool.getMaxIdle());
+        assertEquals(0, pool.getMinIdle());
+        assertEquals(Duration.ofMillis(1250), pool.getMaxWaitDuration());
+        assertTrue(pool.getBlockWhenExhausted());
+        assertFalse(pool.getTestWhileIdle());
+        assertTrue(pool.getTimeBetweenEvictionRuns().isNegative());
+        assertFalse(pool.getJmxEnabled());
+    }
+
+    /** 非法预算先于任何client资源；原正数毫秒语义保留。 */
+    @Test
+    void boundedPoolShouldRejectInvalidBudgetsBeforeClientCreation() {
+        for (int capacity : new int[] {0, 1025}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> RedisDriverClientFactory.createBounded(null, Duration.ofSeconds(3), capacity));
+        }
+        assertThrows(NullPointerException.class,
+                () -> RedisDriverClientFactory.boundedPoolConfig(null, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> RedisDriverClientFactory.boundedPoolConfig(Duration.ZERO, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> RedisDriverClientFactory.boundedPoolConfig(Duration.ofMillis(-1), 1));
+        assertEquals(Duration.ofMillis(1), RedisDriverClientFactory
+                .boundedPoolConfig(Duration.ofNanos(1), 1).getMaxWaitDuration());
+    }
+
     /**
      * 验证原生超时配置会保留 URI 中的 endpoint、身份、库号和 SSL 语义。
      */

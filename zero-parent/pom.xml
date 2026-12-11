@@ -12,6 +12,7 @@
     </parent>
 
     <artifactId>zero-parent</artifactId>
+    <!-- 仓库外的消费者用空 relativePath 按发布坐标解析此构建父 POM。 -->
     <packaging>pom</packaging>
 
     <name>zeroServer Parent</name>
@@ -27,6 +28,7 @@
         <netty.version>4.2.18.Final</netty.version>
         <java-kcp.version>1.6.2</java-kcp.version>
         <kafka.clients.version>4.2.0</kafka.clients.version>
+        <gson.version>2.13.2</gson.version>
         <mongodb.driver.version>5.9.2</mongodb.driver.version>
         <jedis.version>8.0.2</jedis.version>
         <nacos.client.version>3.2.3</nacos.client.version>

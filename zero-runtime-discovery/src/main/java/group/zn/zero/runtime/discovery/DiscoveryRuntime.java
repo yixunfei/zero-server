@@ -14,7 +14,12 @@ import group.zn.zero.runtime.spi.ComponentKind;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Middleware-neutral service discovery keys and a local registry/resolver module. */
+/**
+ * Middleware-neutral service discovery keys and a local registry/resolver module.
+ *
+ * <p>DiscoveryRuntime.module 将同一个本地注册表与 RPC resolver 接入组合根。
+ * 服务发布和解析须使用相同的注册表实例才能看到彼此。</p>
+ */
 public final class DiscoveryRuntime {
     public static final ComponentKey<ServiceDiscovery> SERVICE_DISCOVERY = ComponentKey.single(
             StandardRuntimeCapabilityModel.SERVICE_DISCOVERY, ServiceDiscovery.class);

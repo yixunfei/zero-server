@@ -21,7 +21,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-/** Minimal bootstrap: configuration and executors, with no networking or middleware dependency. */
+/**
+ * Minimal bootstrap: configuration and executors, with no networking or middleware dependency.
+ *
+ * <p>RuntimeBasics.module 把配置和执行域暴露为 CONFIG 与 EXECUTORS。
+ * 业务模块从装配上下文取得所需执行域；执行器 provider 创建成功后，由运行时负责关闭传入的执行器。</p>
+ */
 public final class RuntimeBasics {
     public static final ComponentKey<ZeroConfig> CONFIG = ComponentKey.single(
             StandardRuntimeCapabilityModel.CONFIG, ZeroConfig.class);

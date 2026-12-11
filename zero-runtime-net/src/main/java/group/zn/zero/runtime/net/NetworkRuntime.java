@@ -23,6 +23,9 @@ import java.util.Objects;
 /**
  * 最小生产连接生命周期装配入口；策略和非内联受管执行器由调用方提供。
  *
+ * <p>通过 ioModule 装配可共享的 Netty IO，通过 module 接入网络策略及执行域。
+ * 监听器依赖 IO 的生命周期，停服时应先排空监听器。</p>
+ *
  * @author zn
  */
 public final class NetworkRuntime {

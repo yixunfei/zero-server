@@ -1,13 +1,10 @@
 package group.zn.zero.rpc.discovery;
 
 import group.zn.zero.core.error.ZeroException;
-import group.zn.zero.rpc.error.RpcErrorCode;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -26,14 +23,15 @@ public final class RoundRobinRpcServiceResolver implements RpcServiceResolver {
     private final AtomicReference<List<RpcServiceInstance>> instances = new AtomicReference<>(List.of());
 
     /**
-     * round-robin 计数器。
+     * 按查询范围隔离且有界的轮询位置，不缓存端点。
      */
-    private final AtomicLong cursor = new AtomicLong();
+    private final RoundRobinRpcSelector selector;
 
     /**
      * 创建空 resolver。
      */
     public RoundRobinRpcServiceResolver() {
+        this(List.of());
     }
 
     /**
@@ -42,6 +40,16 @@ public final class RoundRobinRpcServiceResolver implements RpcServiceResolver {
      * @param instances 初始实例列表；不可为空。
      */
     public RoundRobinRpcServiceResolver(final List<RpcServiceInstance> instances) {
+        this(instances, RoundRobinRpcSelector.DEFAULT_TRACKED_QUERIES);
+    }
+
+    /**
+     * 指定高级查询位置保留预算；构造无IO，冷查询淘汰后允许从头轮转。
+     * @param instances 初始实例列表，拷贝后不可变。
+     * @param maxTrackedQueries 最多保留的查询位置，1..65536。
+     */
+    public RoundRobinRpcServiceResolver(final List<RpcServiceInstance> instances, final int maxTrackedQueries) {
+        selector = new RoundRobinRpcSelector(maxTrackedQueries);
         replaceInstances(instances);
     }
 
@@ -82,19 +90,7 @@ public final class RoundRobinRpcServiceResolver implements RpcServiceResolver {
      */
     @Override
     public RpcServiceSelection resolve(final RpcServiceQuery query) {
-        RpcServiceSnapshot current = snapshot(query);
-        if (current.instances().isEmpty()) {
-            throw ZeroException.of(
-                    RpcErrorCode.SERVICE_NOT_FOUND,
-                    "rpc service instance not found: " + query.serviceName() + ":v" + query.serviceVersion(),
-                    null);
-        }
-        int index = Math.floorMod(cursor.getAndIncrement(), current.instances().size());
-        return new RpcServiceSelection(
-                query,
-                current.instances().get(index),
-                current.instances().size(),
-                Instant.now());
+        return selector.select(snapshot(query));
     }
 
     /**
@@ -106,10 +102,8 @@ public final class RoundRobinRpcServiceResolver implements RpcServiceResolver {
     @Override
     public RpcServiceSnapshot snapshot(final RpcServiceQuery query) {
         RpcServiceQuery current = Objects.requireNonNull(query, "query");
-        List<RpcServiceInstance> matched = instances.get().stream()
-                .filter(instance -> instance.matches(current))
-                .toList();
-        return RpcServiceSnapshot.now(current, matched);
+        // Snapshot owns filtering and sorting; capture once without an intermediate copy.
+        return RpcServiceSnapshot.now(current, instances.get());
     }
 
     private boolean sameScope(final RpcServiceInstance instance, final RpcServiceQuery query) {

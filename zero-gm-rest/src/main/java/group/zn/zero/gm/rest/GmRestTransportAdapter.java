@@ -13,7 +13,14 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.Set;
 
-/** 有界 GM REST 适配器；身份、授权与审计由注入端口处理。 @author zn */
+/**
+ * 有界 GM REST 适配器；身份、授权与审计由注入端口处理。
+ *
+ * <p>在 HTTP 入口调用 GmRestTransportAdapter.handle，向适配器注入身份、授权与审计。
+ * 缺少可信实现时可使用 failClosed，避免启动时意外开放管理命令。</p>
+ *
+ * @author zn
+ */
 public final class GmRestTransportAdapter {
     /** 默认请求字节预算。 */
     public static final int DEFAULT_MAX_BODY_BYTES = 64 * 1024;

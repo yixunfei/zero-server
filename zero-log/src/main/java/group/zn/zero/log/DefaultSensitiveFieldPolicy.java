@@ -175,8 +175,24 @@ public final class DefaultSensitiveFieldPolicy implements SensitiveFieldPolicy {
     private boolean containsCredentialContent(final String value) {
         boolean connection = containsAny(value, CONNECTION_PREFIXES);
         return containsUriUserInfo(value)
+                || containsBearerValue(value)
                 || containsSensitiveProperty(value, FORBIDDEN_ALIASES)
                 || connection && containsSensitiveProperty(value, CONNECTION_CREDENTIAL_ALIASES);
+    }
+
+    /** 识别字段值/消息中的独立Bearer凭据；有界扫描，不创建token副本。 */
+    private boolean containsBearerValue(final String value) {
+        for (int index = 0; index + 7 < value.length(); index++) {
+            char first = value.charAt(index);
+            if ((first != 'b' && first != 'B')
+                    || index > 0 && Character.isLetterOrDigit(value.charAt(index - 1))) continue;
+            if (!value.regionMatches(true, index, "Bearer", 0, 6)
+                    || !Character.isWhitespace(value.charAt(index + 6))) continue;
+            int credential = index + 7;
+            while (credential < value.length() && Character.isWhitespace(value.charAt(credential))) credential++;
+            if (credential < value.length()) return true;
+        }
+        return false;
     }
 
     /**

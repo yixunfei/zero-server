@@ -105,9 +105,11 @@ public final class SiProtocolDslParser {
         List<ProtocolDefinition> protocols = new ArrayList<>();
         List<ProtocolMethod> methods = new ArrayList<>();
         addProtocolMethods(schemaName, ProtocolDirection.CLIENT_TO_SERVER, clientToServer,
-                normalizeClientStart(range.clientToServerStart()), protocols, messages, methods);
+                normalizeClientStart(range.clientToServerStart()), protocols, messages, methods,
+                codecForDirection(topLevel, "client_to_server"));
         addProtocolMethods(schemaName, ProtocolDirection.SERVER_TO_CLIENT, serverToClient,
-                normalizeServerStart(range.serverToClientStart()), protocols, messages, methods);
+                normalizeServerStart(range.serverToClientStart()), protocols, messages, methods,
+                codecForDirection(topLevel, "server_to_client"));
 
         return new ProtocolDslDocument(namespace, protocols, enums, messages, methods);
     }
@@ -329,7 +331,8 @@ public final class SiProtocolDslParser {
             final int startId,
             final List<ProtocolDefinition> protocols,
             final List<ProtocolMessage> messages,
-            final List<ProtocolMethod> methods) {
+            final List<ProtocolMethod> methods,
+            final String codecName) {
         long nextId = startId;
         boolean explicit = drafts.stream().anyMatch(draft -> draft.explicitId() != null);
         for (MethodDraft draft : drafts) {
@@ -351,7 +354,7 @@ public final class SiProtocolDslParser {
                     messageName,
                     direction,
                     1,
-                    ProtocolDefinition.DEFAULT_CODEC,
+                    codecName,
                     EnumSet.noneOf(ProtocolFeature.class)));
             methods.add(new ProtocolMethod(
                     protocols.get(protocols.size() - 1),
@@ -364,6 +367,34 @@ public final class SiProtocolDslParser {
                     false));
             nextId += 2;
         }
+    }
+
+    /**
+     * Reads the optional direction annotation emitted by the scaffold generator.
+     * Only an explicit {@code @codec(name)} annotation changes the payload codec;
+     * unknown annotations fail during parsing instead of silently selecting binary.
+     */
+    private String codecForDirection(final TopLevel topLevel, final String direction) {
+        for (Block block : topLevel.blocks()) {
+            if (!direction.equals(block.kind())) {
+                continue;
+            }
+            String codec = ProtocolDefinition.DEFAULT_CODEC;
+            for (String annotation : block.annotations()) {
+                if (!annotation.startsWith("@codec(")) {
+                    throw parseError(block.lineNumber(), "unsupported direction annotation: " + annotation);
+                }
+                if (!annotation.matches("@codec\\([A-Za-z0-9_.-]+\\)")) {
+                    throw parseError(block.lineNumber(), "invalid codec annotation: " + annotation);
+                }
+                if (!codec.equals(ProtocolDefinition.DEFAULT_CODEC)) {
+                    throw parseError(block.lineNumber(), "duplicate codec annotation: " + direction);
+                }
+                codec = annotation.substring("@codec(".length(), annotation.length() - 1);
+            }
+            return codec;
+        }
+        return ProtocolDefinition.DEFAULT_CODEC;
     }
 
     private ParsedType parseFieldType(final ProtocolTypeParser parser, final String text, final int line) {

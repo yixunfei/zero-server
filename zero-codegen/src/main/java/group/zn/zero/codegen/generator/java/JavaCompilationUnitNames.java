@@ -12,7 +12,7 @@ final class JavaCompilationUnitNames {
     static void validate(final String template, final Map<String, Object> model) {
         String name = switch (template) {
             case "message.java.ftl", "enum.java.ftl" -> (String) model.get("name");
-            case "codec.java.ftl" -> (String) model.get("codecName");
+            case "codec.java.ftl", "jsonCodec.java.ftl" -> (String) model.get("codecName");
             case "boInterface.java.ftl" -> (String) model.get("boName");
             case "boImpl.java.ftl" -> (String) model.get("implName");
             case "payloadMarker.java.ftl" -> "ZeroGeneratedPayload";

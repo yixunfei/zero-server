@@ -87,7 +87,7 @@ class NettyB4BoundaryTest {
         };
         var errors = new AtomicInteger();
         var options = ServerOptions.tcp("localhost", 0);
-        options = options.withTuning(options.tuning().withTcpFrameOrderPreserved(true).withOrderedInboundLimits(5, 258));
+        options = options.withTuning(options.tuning().withTcpFrameOrderPreserved(true).withInboundLimits(5, 258));
         var channel = new EmbeddedChannel(outbound, new NettyFrameChannelHandler((connection, frame) -> handler,
                 new ConnectionListener() {
                     @Override public void onException(final IConnection connection, final Throwable cause) {

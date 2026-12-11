@@ -13,6 +13,8 @@ import group.zn.zero.protocol.codec.ProtocolFrameCodec;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelOption;
+import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.SimpleChannelInboundHandler;
@@ -76,7 +78,7 @@ public final class NettyUdpServer extends AbstractLifecycle implements IServer {
     /** 组合根借用的 IO 资源；为空时每次启动创建独占组。 */
     private final NettyIoResources borrowedResources;
     /** 本次启动独占的监听与连接生命周期。 */
-    private NettyServerResources resources;
+    private volatile NettyServerResources resources;
 
     /**
      * 创建 UDP 服务器。
@@ -175,6 +177,17 @@ public final class NettyUdpServer extends AbstractLifecycle implements IServer {
      *
      * @throws ZeroException 启动失败时抛出，必须绑定 ErrorCode。
      */
+    /** 旧资源未收敛不能覆盖 owner；同向重复启动保留原幂等行为。 */
+    @Override protected void beforeStartRequest() {
+        if (state() != group.zn.zero.core.lifecycle.LifecycleState.RUNNING
+                && state() != group.zn.zero.core.lifecycle.LifecycleState.STARTING && resources != null) {
+            var previous = resources.termination();
+            if (!previous.isDone() || previous.isCompletedExceptionally()) {
+                throw ZeroException.of(NetErrorCode.INVALID_LIFECYCLE_STATE, "previous network resources have not terminated successfully", null);
+            }
+        }
+    }
+
     @Override
     protected void doStart() {
         try {
@@ -183,6 +196,9 @@ public final class NettyUdpServer extends AbstractLifecycle implements IServer {
             Bootstrap bootstrap = new Bootstrap()
                     .group(current.io().workers())
                     .channel(NettyTransportFactory.datagramChannel(options.tuning().transport()))
+                    // 至少接收预算 + 1 字节；超过 UDP 普通报文的物理上限无需继续扩大。
+                    .option(ChannelOption.RCVBUF_ALLOCATOR, new FixedRecvByteBufAllocator(
+                            (int) Math.min(65536L, (long) options.maxFrameLength() + 1)))
                     .handler(new ChannelInitializer<DatagramChannel>() {
                         @Override
                         protected void initChannel(final DatagramChannel current) {
@@ -226,8 +242,8 @@ public final class NettyUdpServer extends AbstractLifecycle implements IServer {
     private void shutdownGroup() {
         if (resources != null) {
             NettyServerResources current = resources;
-            resources = null;
             current.close();
+            if (current.termination().isDone() && !current.termination().isCompletedExceptionally()) resources = null;
         }
     }
 
@@ -337,7 +353,8 @@ public final class NettyUdpServer extends AbstractLifecycle implements IServer {
                 final NettyUdpConnection connection,
                 final ProtocolFrame frame) {
             try {
-                Objects.requireNonNull(frameHandler.handle(connection, frame), "handlerStage").whenComplete((responses, cause) -> {
+                var stage = group.zn.zero.security.SecurityContextBridge.without(() -> frameHandler.handle(connection, frame));
+                Objects.requireNonNull(stage, "handlerStage").whenComplete((responses, cause) -> {
                     if (cause != null) {
                         reportFailure(context, connection, cause);
                         return;

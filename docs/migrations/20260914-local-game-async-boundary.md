@@ -1,6 +1,6 @@
 # 20260914 local-game-scaffold 异步边界迁移说明
 
-> 本页未完成项属于当时的验证范围。后续 TCP/Kafka 实现与当前限制以[能力矩阵](../capability-matrix.zh-CN.md)和[路线图](../optimization-roadmap.zh-CN.md)为准。
+> 本页未完成项属于当时的验证范围。后续 TCP/Kafka 实现与当前限制以[能力矩阵](../capability-matrix.zh-CN.md)和[路线图](../planning/prototype-roadmap.zh-CN.md)为准。
 
 ## 1. 版本与责任信息
 

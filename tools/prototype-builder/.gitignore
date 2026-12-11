@@ -1,0 +1,7 @@
+# Dart and Flutter tool state is local to each package.
+**/.dart_tool/
+**/build/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/windows/flutter/ephemeral/
+dist/

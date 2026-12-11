@@ -26,9 +26,11 @@ public final class ZeroDependencyGuard {
     private static final Pattern PROPERTY = Pattern.compile("\\$\\{([^}]+)}");
     /** 基础模块只允许依赖 core（core 本身不能有生产依赖）。 */
     private static final Set<String> FOUNDATIONS = Set.of("zero-runtime", "zero-event", "zero-protocol", "zero-actor", "zero-ownership");
+    /** 独立在线状态组件只依赖中立错误契约，不隐式取得房间/存储/网络资源。 */
+    private static final Set<String> CORE_ONLY_SERVICES = Set.of("zero-social", "zero-boss");
     /** 具体驱动仅允许 adapter 与明确的装配/工具叶子持有。 */
     private static final Set<String> DRIVER_OWNERS = Set.of("zero-net", "zero-net-kcp", "zero-net-kcp-redis",
-            "zero-rpc-kafka", "zero-data-mongo", "zero-data-redis", "zero-data-postgresql",
+            "zero-rpc-kafka", "zero-outbox-kafka", "zero-data-mongo", "zero-game-persistence-mongo", "zero-data-redis", "zero-data-postgresql",
             "zero-discovery-nacos", "zero-ownership-postgresql", "zero-codegen", "zero-benchmarks",
             "zero-runtime-kafka", "zero-runtime-mongo", "zero-runtime-redis", "zero-runtime-postgresql",
             "zero-runtime-nacos", "zero-runtime-net", "zero-runtime-kcp", "zero-server-starter-production");
@@ -94,6 +96,7 @@ public final class ZeroDependencyGuard {
         Set<Pom> visited = new HashSet<>();
         for (Pom pom : graph.keySet()) visit(pom, graph, visited, new LinkedHashSet<>());
         checkIntegrationClosures();
+        checkNeutralDataClosures();
         return List.copyOf(lines);
     }
 
@@ -117,6 +120,23 @@ public final class ZeroDependencyGuard {
                 lines.add("edge\t" + relative(pom.path) + "\t" + dep.group + ":" + dep.artifact + ":" + dep.version
                         + "\t" + dep.scope + "\t" + dep.optional + "\t" + dep.type + "\t" + dep.classifier
                         + "\t" + dep.source);
+            }
+        }
+    }
+
+    /** 通用数据模块的生产闭包不得重新混入游戏专用实现，包括profile/optional声明。 */
+    private void checkNeutralDataClosures() {
+        Set<String> business = Set.of("zero-game-persistence", "zero-game-persistence-mongo", "zero-game",
+                "zero-player", "zero-room", "zero-world", "zero-npc", "zero-outbox-kafka", "zero-social", "zero-boss");
+        for (Pom pom : modules.keySet()) {
+            String name = text(pom.xml, "artifactId");
+            if (!name.equals("zero-cache") && !name.equals("zero-data") && !name.startsWith("zero-data-")) continue;
+            Set<Dependency> selected = new LinkedHashSet<>();
+            closure(pom, true, new HashSet<>(), selected);
+            for (Dependency dep : selected) {
+                if (dep.group.equals("group.zn.zero") && business.contains(dep.artifact)) {
+                    throw failure("neutral data business closure: " + name + " -> " + dep);
+                }
             }
         }
     }
@@ -166,6 +186,10 @@ public final class ZeroDependencyGuard {
                 && !(dep.group.equals("group.zn.zero") && dep.artifact.equals("zero-core"))) {
             throw failure("foundation boundary: " + source + " -> " + dep);
         }
+        if (CORE_ONLY_SERVICES.contains(source)
+                && !(dep.group.equals("group.zn.zero") && dep.artifact.equals("zero-core"))) {
+            throw failure("independent service boundary: " + source + " -> " + dep);
+        }
         if (driver(dep) && !DRIVER_OWNERS.contains(source)) throw failure("driver boundary: " + source + " -> " + dep);
         if (source.equals("zero-data") && dep.artifact.equals("zero-actor")) throw failure("data/actor boundary: " + dep);
         if (source.equals("zero-server-starter") && (dep.artifact.startsWith("zero-runtime-")
@@ -176,8 +200,9 @@ public final class ZeroDependencyGuard {
     }
 
     private static boolean adapter(final String name) {
-        return Set.of("zero-rpc-kafka", "zero-data-mongo", "zero-data-redis", "zero-data-postgresql",
-                "zero-discovery-nacos", "zero-net-kcp", "zero-net-kcp-redis", "zero-ownership-postgresql").contains(name);
+        return Set.of("zero-rpc-kafka", "zero-data-mongo", "zero-game-persistence-mongo", "zero-data-redis", "zero-data-postgresql",
+                "zero-discovery-nacos", "zero-net-kcp", "zero-net-kcp-redis", "zero-ownership-postgresql",
+                "zero-outbox-kafka", "zero-auth-redis", "zero-ownership-nacos").contains(name);
     }
 
     private static boolean driver(final Dependency dep) {

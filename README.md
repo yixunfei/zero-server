@@ -1,63 +1,34 @@
 # zeroServer
 
-[![CI](https://github.com/yixunfei/zero-server/actions/workflows/ci.yml/badge.svg)](https://github.com/yixunfei/zero-server/actions/workflows/ci.yml)
-[![Java 21](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)](https://openjdk.org/projects/jdk/21/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+zeroServer 提供面向游戏服务端的 Java 21 框架和 Windows 架构生成工具。你可以在画板上定义服务、进程、入口和调用关系，审查所选模块与配置，再生成独立的 Maven 工程。业务规则在生成工程的扩展点中实现。工具会标出尚未接通的组合，支持范围见[生成交付契约](docs/prototype/generation-contract.zh-CN.md)。
 
-zeroServer 是面向游戏服务端的 Java 21 模块化框架。通过事件、Actor 和协议代码生成开发业务，通过独立 Adapter 接入网络、RPC、数据库和运维能力。
+## 在 Windows 上创建工程
 
-已发布的 GitHub 源码预览版为 `0.1.1`；当前根聚合项目处于 `0.1.2-SNAPSHOT` 开发阶段，尚未发布，子模块坐标仍按各自 POM 管理，`productionReady=false`。本次不发布 Maven 制品。本地原型、组件装配和多种真实 Adapter 已实现；完整服务治理、安全运营、容量和长稳仍需完善。已发布版本说明见[0.1.1 迁移说明](docs/migrations/0.1.1.zh-CN.md)，本轮 API 和耐久提交变更见[可靠性迁移说明](docs/migrations/20261001-audit-reliability.zh-CN.md)，能力状态统一维护在[能力矩阵](docs/capability-matrix.zh-CN.md)。
+1. 在 [v0.2.0 发行页](https://github.com/yixunfei/zero-server/releases/tag/v0.2.0) 下载 Windows x64 便携包、同名 SHA-256 校验文件，以及同一标签的源码包。源码用于审查和装配框架模块。
+2. 用 PowerShell 的 `Get-FileHash .\prototype-builder-windows-1.0.0.zip -Algorithm SHA256` 核对摘要。将便携包和源码分别解压到两个目录，保留便携包内的 `data` 和 DLL，运行 `app.exe`。
+3. 创建蓝图，添加服务和连接。在“审查与生成”中选择含根 `pom.xml` 的 zeroServer 源码目录，处理诊断，并将工程生成到独立目录。
+4. 安装 JDK 21 和 Maven，进入生成目录，按其 README 准备所选服务需要的配置和凭据，再运行构建和启动命令。修改业务扩展后可再次生成，受管文件如有手工修改会提示冲突。
 
-## 从需要的场景开始
+## 从源码开发
 
-| 需求 | 推荐入口 |
-| --- | --- |
-| 快速写单体游戏原型 | `local` 业务模板：生成协议、BO、登录和场景流程，默认无中间件 |
-| 空白内核或只要 Actor/事件 | `runtime` 模板，按 `--components` 选择；最小仅 core/runtime/bootstrap 三个框架制品 |
-| 中心与逻辑服务器 | 先用本地 RPC 示例复用接口；拆进程时独立选择 Kafka，不必引入 Nacos 或数据库 |
-| 分布式基础设施 | 按需选择 Kafka、Nacos、MongoDB、Redis、PostgreSQL，再接入应用自己的治理策略 |
+从仓库根目录执行以下 PowerShell 命令。桌面开发需要 Flutter Windows 工具链和 Visual Studio 的 C++ 桌面开发组件；框架构建使用 Maven Wrapper。
 
-`zero-server-starter` 与 Production Starter 是全量便利组合。精简应用使用[独立集成模块](docs/guides/modular-composition-guide.zh-CN.md)，无需依赖全部框架。
-
-## 快速运行
-
-准备 JDK 21 和 Git；仓库 Wrapper 会准备 Maven 3.9.16。在仓库根目录执行：
-
-```bash
-git clone https://github.com/yixunfei/zero-server.git
-cd zero-server
-java scripts/ZeroLocalDoctor.java
-java scripts/RunLocalPrototype.java --fromKeywords "rpg scene sync" --projectName my-game --packageName group.example.mygame
+```powershell
+./tools/prototype-builder/scripts/run-debug.ps1
+./tools/prototype-builder/scripts/verify.ps1
+./mvnw.cmd -pl zero-server-starter -am test
 ```
 
-Runner 会生成 `target/generated/my-game`，使用仓库 Wrapper 安装所选框架模块及其上游依赖，再执行测试和本地业务流程。生成工程自带 Wrapper。结束后资源关闭，入口退出。打开生成工程的 `BUSINESS_GUIDE.md`，完成第一处小业务修改后再继续扩展；需要替换 Maven 时设置 `ZERO_MAVEN_CMD`。
-
-也可使用统一入口：PowerShell 执行 `./scripts/zero.ps1 init`，Bash 执行 `./scripts/zero.sh init`；参数与 Runner 相同，执行 `help` 查看其他命令。
-
-最小依赖也使用同一个 Runner，无需先手动安装工件：
-
-```bash
-java scripts/RunLocalPrototype.java --template runtime --components event,actor --projectName my-runtime --outputDir target/my-runtime
-```
-
-环境切换、真实 TCP、中心—逻辑和外部 Adapter 的完整步骤见[快速上手](docs/quickstart.zh-CN.md)。默认示例执行一次验证流程；`local + net` 可生成 Server 与客户端辅助类，支持本地 TCP 回显验收，真实鉴权与生产安全策略仍需应用显式接入。
-
-## 文档
-
-从[文档总览](docs/README.md)进入，按任务选择阅读：
-
-| 内容 | 入口 |
+| 路径 | 用途 |
 | --- | --- |
-| 上手与依赖选择 | [快速上手](docs/quickstart.zh-CN.md)、[模板与组件参数](docs/scaffold-templates.zh-CN.md) |
-| 写业务与替换实现 | [按需装配](docs/guides/modular-composition-guide.zh-CN.md)、[Repository](docs/guides/repository-composition-guide.zh-CN.md)、[协议生成](zero-codegen/docs/user-guide.zh-CN.md) |
-| 理解设计 | [架构](docs/architecture.zh-CN.md)、[模块图](docs/module-map.md)、[线程模型](docs/threading-model.zh-CN.md) |
-| 验证与运行 | [本地验收](docs/operations/local-stage0-acceptance.zh-CN.md)、[部署基线](docs/operations/deployment-baseline.zh-CN.md)、[性能方法](docs/operations/performance.zh-CN.md) |
-| 当前差距与升级 | [能力矩阵](docs/capability-matrix.zh-CN.md)、[优化路线图](docs/optimization-roadmap.zh-CN.md)、[迁移记录](docs/migrations/README.md) |
+| [tools/prototype-builder](tools/prototype-builder/README.md) | Flutter 工作台、Dart 领域模型、目录、装配与工程写入 |
+| [zero-* 模块](docs/module-map.md) | Java 框架、运行时、协议及可选适配器 |
+| [examples/module-access](examples/module-access/README.md) | 按模块查找依赖、接入方式和示例 |
+| [docs](docs/README.md) | 技术契约、运行指引与迁移说明 |
+| [tools](tools/README.md) · [templates](templates) | 旧版向导与模板的维护入口 |
 
-核心只依赖中立契约；状态修改遵循 Actor 所有权，远程 IO 使用受管执行器；真实基础设施必须显式选择和配置。框架提供安全、恢复和审计的最小实现与扩展点，生产应用仍需落实真实认证、TLS、持久化、故障恢复和容量验证。
+## 版本与迁移
 
-## 贡献与许可
+工具与框架按源码标签配套使用。v0.2.0 是仓库发行版本，桌面应用版本为 1.0.0，Java 工程沿用源码 POM 的 `0.1.2-SNAPSHOT` 坐标。已有工程升级请先阅读[迁移说明](docs/migrations/20261211-builder-release.zh-CN.md)。旧主分支源码可从[存档版](https://github.com/yixunfei/zero-server/releases/tag/v0.1.2-archive)下载。
 
-开发与验证流程见[贡献指南](CONTRIBUTING.md)。安全问题按[安全策略](SECURITY.md)报告，社区协作遵循[行为准则](CODE_OF_CONDUCT.md)。变更记录见 [CHANGELOG](CHANGELOG.md)。
-
-采用 [MIT License](LICENSE)，可用于开源或商业项目。
+[变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [MIT 许可证](LICENSE)

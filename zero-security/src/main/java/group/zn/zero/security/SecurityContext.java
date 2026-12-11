@@ -98,6 +98,17 @@ public final class SecurityContext {
                 trustedSourceAddress, traceId, correlationId, permissions, attributes, expiry);
     }
 
+    /**
+     * 为可信内部调用派生追踪/关联标识，不重新认证或刷新身份寿命。
+     * @param nextTrace 本次调用追踪标识，不可空白。
+     * @param nextCorrelation 本次请求关联标识，不可空白。
+     * @return 不可变派生身份，共享原单调到期保护；线程安全、无IO。
+     */
+    public SecurityContext withRequestIdentifiers(final String nextTrace, final String nextCorrelation) {
+        return new SecurityContext(subject, authenticatedAt, expiresAt, transport, peerAddress,
+                trustedSourceAddress, nextTrace, nextCorrelation, permissions, attributes, expiry);
+    }
+
     /** @return 认证主体；线程安全，无副作用。 */
     public String subject() { return subject; }
     /** @return 认证时间；线程安全，无副作用。 */

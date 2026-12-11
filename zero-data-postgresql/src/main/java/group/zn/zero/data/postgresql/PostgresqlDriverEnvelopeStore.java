@@ -28,6 +28,8 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
 
     /** 单次协议批次上限，限制参数和服务端执行成本。 */
     private static final int BATCH_SIZE = 256;
+    private static final String ENVELOPE_COLUMNS = "namespace, collection, id, version, schema_version, codec_version, "
+            + "updated_at_epoch_millis, payload";
 
     /**
      * 数据命名空间。
@@ -50,11 +52,27 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
     /** Uses a caller-owned DataSource with auto-commit connections and a validated SQL table name. */
     public PostgresqlDriverEnvelopeStore(
             final String namespace, final String collection, final String tableName, final DataSource dataSource) {
+        this(namespace, collection, tableName, dataSource, true);
+    }
+
+    PostgresqlDriverEnvelopeStore(final String namespace, final String collection, final String tableName,
+            final DataSource dataSource, final boolean initializeSchema) {
         this.namespace = requireText(namespace, "namespace");
         this.collection = requireText(collection, "collection");
         this.tableName = quoteIdentifier(PostgresqlDriverSettings.requireIdentifier(tableName));
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-        initializeSchema();
+        if (initializeSchema) initializeSchema();
+    }
+
+    /** Checks connectivity, SELECT access and the required columns without reading rows or issuing DDL. */
+    static void verifyExistingTable(final DataSource source, final String tableName) {
+        String table = quoteIdentifier(PostgresqlDriverSettings.requireIdentifier(tableName));
+        String sql = "select " + ENVELOPE_COLUMNS + " from " + table + " where false";
+        try (Connection connection = autoCommitConnection(source); Statement statement = connection.createStatement()) {
+            statement.executeQuery(sql).close();
+        } catch (SQLException failure) {
+            throw ZeroException.of(DataErrorCode.BACKEND_UNAVAILABLE, "postgresql repository table probe failed", null);
+        }
     }
 
     /**
@@ -65,8 +83,7 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
      */
     @Override
     public Optional<ZeroDataEnvelope> findById(final String id) {
-        String sql = "select namespace, collection, id, version, schema_version, codec_version, "
-                + "updated_at_epoch_millis, payload from " + tableName
+        String sql = "select " + ENVELOPE_COLUMNS + " from " + tableName
                 + " where namespace=? and collection=? and id=?";
         try (Connection connection = connection();
                 PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -91,8 +108,7 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
      */
     @Override
     public List<ZeroDataEnvelope> findAll() {
-        String sql = "select namespace, collection, id, version, schema_version, codec_version, "
-                + "updated_at_epoch_millis, payload from " + tableName
+        String sql = "select " + ENVELOPE_COLUMNS + " from " + tableName
                 + " where namespace=? and collection=? order by id";
         try (Connection connection = connection();
                 PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -430,7 +446,11 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
     }
 
     private Connection connection() throws SQLException {
-        Connection connection = dataSource.getConnection();
+        return autoCommitConnection(dataSource);
+    }
+
+    private static Connection autoCommitConnection(final DataSource source) throws SQLException {
+        Connection connection = source.getConnection();
         try {
             if (!connection.getAutoCommit()) {
                 throw new SQLException("repository DataSource must provide auto-commit connections");
@@ -464,7 +484,7 @@ public final class PostgresqlDriverEnvelopeStore implements ZeroDataEnvelopeStor
         return DataErrorCode.WRITE_FAILED;
     }
 
-    private String quoteIdentifier(final String identifier) {
+    private static String quoteIdentifier(final String identifier) {
         return '"' + identifier.replace("\"", "\"\"") + '"';
     }
 }

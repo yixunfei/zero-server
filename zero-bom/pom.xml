@@ -19,6 +19,31 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- 按需引用的独立适配器在此统一版本，导入 BOM 本身不将它们加入类路径。 -->
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-gm-rest</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-outbox-kafka</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-data-json-http</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-data-json</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-game-persistence</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-game-persistence-mongo</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-auth</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-auth-redis</artifactId><version>${project.version}</version></dependency>
             <dependency>
                 <groupId>group.zn.zero</groupId>
                 <artifactId>zero-net-kcp-redis</artifactId>
@@ -66,6 +91,11 @@
             </dependency>
             <dependency>
                 <groupId>group.zn.zero</groupId>
+                <artifactId>zero-protocol-json</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
                 <artifactId>zero-codegen</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -87,6 +117,16 @@
             <dependency>
                 <groupId>group.zn.zero</groupId>
                 <artifactId>zero-ranking</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-social</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-boss</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -187,6 +227,11 @@
             <dependency>
                 <groupId>group.zn.zero</groupId>
                 <artifactId>zero-log</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>group.zn.zero</groupId>
+                <artifactId>zero-log-otlp-http</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -309,6 +354,11 @@
                 <artifactId>zero-runtime-net</artifactId>
                 <version>${project.version}</version>
             </dependency>
-        </dependencies>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-net-probe</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-rpc-query</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-ownership-rpc</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-ownership-prototype</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>group.zn.zero</groupId><artifactId>zero-ownership-nacos</artifactId><version>${project.version}</version></dependency>
+    </dependencies>
     </dependencyManagement>
 </project>
