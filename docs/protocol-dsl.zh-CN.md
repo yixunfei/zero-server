@@ -79,7 +79,7 @@ object
 
 - `HeapZeroBuffer`：默认实现，适合大多数协议编解码场景。
 - `DirectZeroBuffer`：基于 `DirectByteBuffer`，适合和 IO / 文件通道直接衔接的场景。
-- `NativeMemoryZeroBuffer`：基于 Unsafe/native memory，作为后续极限性能实验基础。
+- `NativeMemoryZeroBuffer`：通过 JNA 分配原生内存，调用方独占并显式关闭。使用此缓冲区的工程需添加 `net.java.dev.jna:jna:5.19.1`；heap 和 direct 使用 JDK。
 - `ZeroBufferSlice`：借用切片，适合大 bytes/payload 的读取场景，避免无意义复制。
 
 默认策略仍然是 heap；direct/native 需要由调用方显式选择，不会自动替换默认行为。
@@ -140,7 +140,7 @@ frame
 - `ProtocolFrameCodec` / `ZeroBinaryFrameCodec`：通用 frame 编解码。
 - `ProtocolRegistry` / `InMemoryProtocolRegistry`：协议注册和 ID/名称冲突检测。
 
-`zero-protocol` 只依赖 `zero-core`，不依赖 Netty、Kafka、MongoDB、Redis、Nacos 或业务模块。
+`zero-protocol` 的仓内依赖为 `zero-core`，JNA 供原生缓冲区按需启用，不依赖 Netty、Kafka、MongoDB、Redis、Nacos 或业务模块。
 
 ## 6. DSL 声明字段
 

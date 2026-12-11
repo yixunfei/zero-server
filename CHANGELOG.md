@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+原生协议缓冲区改用可选 JNA，WebSocket 慢读端写超时会直接关闭连接。升级步骤见[0.x 迁移说明](docs/migrations/20261211-native-buffer.zh-CN.md)。
+
 ## v0.2.0 · 2026-12-11
 
 提供 Windows x64 架构画板便携包和配套源码。首次使用、源码目录迁移与旧工程升级见[发行迁移说明](docs/migrations/20261211-builder-release.zh-CN.md)。

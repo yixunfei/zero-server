@@ -13,6 +13,7 @@ import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 
 /**
  * 同连接有界出站与批次刷新。准入在 EventLoop 入队之前完成，写完成/失败后释放。
@@ -312,7 +313,11 @@ final class NettyOutbound {
         private void requestClose() {
             try {
                 NettyAcceptedChannel.closing(channel);
-                channel.close().addListener(done -> { if (!done.isSuccess()) closeFailed(done.cause()); });
+                // 已超时的连接不能再等待 WebSocket close 帧排到积压数据之后。
+                // 从协议处理器前方发起关闭；实际 write promise 仍负责归还预算。
+                var websocket = channel.pipeline().context(WebSocketServerProtocolHandler.class);
+                ChannelFuture closing = websocket == null ? channel.close() : websocket.close();
+                closing.addListener(done -> { if (!done.isSuccess()) closeFailed(done.cause()); });
             } catch (RuntimeException cause) { closeFailed(cause); }
         }
 

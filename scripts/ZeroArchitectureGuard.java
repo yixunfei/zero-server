@@ -453,6 +453,8 @@ public final class ZeroArchitectureGuard {
         List<String> violations = new ArrayList<>();
         for (String module : modules) {
             List<Dependency> unexpected = dependenciesOf(report, module).stream()
+                    .filter(dep -> !(module.equals("zero-protocol") && dep.groupId().equals("net.java.dev.jna")
+                            && dep.artifactId().equals("jna") && dep.optional() && dep.scope().equals("compile")))
                     .filter(dependency -> !"zero-core".equals(dependency.artifactId()))
                     .toList();
             if (!unexpected.isEmpty()) {
@@ -460,7 +462,7 @@ public final class ZeroArchitectureGuard {
             }
         }
         if (violations.isEmpty()) {
-            report.pass("foundation-boundaries", "zero-event, zero-protocol and zero-actor depend only on zero-core.");
+            report.pass("foundation-boundaries", "Foundations use zero-core; zero-protocol may also use optional JNA.");
         } else {
             report.fail("foundation-boundaries", "Unexpected foundational dependencies: "
                     + String.join("; ", violations));
@@ -742,12 +744,16 @@ public final class ZeroArchitectureGuard {
         List<Dependency> dependencies = dependenciesOf(report, BENCHMARK_MODULE);
         Set<String> runtimeModules = new HashSet<>();
         boolean jmhCorePresent = false;
+        boolean nativeBufferRuntime = false;
         List<Dependency> unexpected = new ArrayList<>();
         for (Dependency dependency : dependencies) {
             if ("group.zn.zero".equals(dependency.groupId())
                     && BENCHMARK_RUNTIME_MODULES.contains(dependency.artifactId())
                     && "compile".equals(dependency.scope())) {
                 runtimeModules.add(dependency.artifactId());
+            } else if ("net.java.dev.jna".equals(dependency.groupId()) && "jna".equals(dependency.artifactId())
+                    && "runtime".equals(dependency.scope()) && "${jna.version}".equals(dependency.version())) {
+                nativeBufferRuntime = true;
             } else if (JMH_GROUP_ID.equals(dependency.groupId())
                     && "jmh-core".equals(dependency.artifactId())
                     && "compile".equals(dependency.scope())
@@ -758,10 +764,10 @@ public final class ZeroArchitectureGuard {
             }
         }
         BenchmarkJmhMetadata metadata = readBenchmarkJmhMetadata(report);
-        // 精确的基准依赖 + jmh-core；注解处理器只出现在 plugin 中。
-        int expectedDependencies = BENCHMARK_RUNTIME_MODULES.size() + 1;
+        // 精确的基准依赖、JNA 与 jmh-core；注解处理器只出现在 plugin 中。
+        int expectedDependencies = BENCHMARK_RUNTIME_MODULES.size() + 2;
         boolean frozen = runtimeModules.equals(BENCHMARK_RUNTIME_MODULES)
-                && jmhCorePresent
+                && jmhCorePresent && nativeBufferRuntime
                 && dependencies.size() == expectedDependencies
                 && unexpected.isEmpty()
                 && JMH_VERSION.equals(metadata.propertyVersion())
@@ -999,7 +1005,8 @@ public final class ZeroArchitectureGuard {
                         groupId,
                         artifactId,
                         version,
-                        scope.isBlank() ? "compile" : scope));
+                        scope.isBlank() ? "compile" : scope,
+                        Boolean.parseBoolean(directChildText(dependencyElement, "optional"))));
             }
         }
         return dependencies;
@@ -1118,7 +1125,7 @@ public final class ZeroArchitectureGuard {
      * @param version 依赖版本；可为空或属性引用。
      * @param scope Maven scope；空值按 compile 处理。
      */
-    private record Dependency(String groupId, String artifactId, String version, String scope) {
+    private record Dependency(String groupId, String artifactId, String version, String scope, boolean optional) {
 
         private boolean isTestOnly() {
             return "test".equals(scope);

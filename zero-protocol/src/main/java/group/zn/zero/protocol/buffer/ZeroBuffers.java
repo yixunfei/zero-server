@@ -74,7 +74,7 @@ public final class ZeroBuffers {
      *
      * @param initialCapacity 初始容量。
      * @return native memory 缓冲区；不可为空；调用方必须释放。
-     * @throws UnsupportedOperationException 当 Unsafe 不可用时抛出。
+     * @throws UnsupportedOperationException 当 JNA 原生库 不可用时抛出。
      */
     public static ZeroBuffer nativeMemory(final int initialCapacity) {
         return new NativeMemoryZeroBuffer(initialCapacity);
@@ -83,9 +83,9 @@ public final class ZeroBuffers {
     /**
      * 判断当前环境是否支持 native memory 缓冲区。
      *
-     * @return true 表示 Unsafe 可用；线程安全。
+     * @return true 表示 JNA 原生库 可用；线程安全。
      */
     public static boolean nativeMemoryAvailable() {
-        return ZeroUnsafe.available();
+        return NativeMemoryZeroBuffer.available();
     }
 }

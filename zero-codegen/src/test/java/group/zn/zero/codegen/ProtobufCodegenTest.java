@@ -8,6 +8,7 @@ import group.zn.zero.codegen.error.CodegenErrorCode;
 import group.zn.zero.core.error.ZeroException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -35,8 +36,13 @@ class ProtobufCodegenTest {
     @Test
     void runnerShouldValidateInputsAndExposeCommand() throws Exception {
         Path source = Files.writeString(root.resolve("sample.proto"), "syntax = \"proto3\"; message Ping {}\n");
-        Path executable = root.resolve("protoc-test.cmd");
-        Files.writeString(executable, "@echo off\r\nexit /b 0\r\n");
+        Path executable;
+        if (root.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            executable = Files.writeString(root.resolve("protoc-test"), "#!/bin/sh\nexit 0\n");
+            Files.setPosixFilePermissions(executable, PosixFilePermissions.fromString("rwx------"));
+        } else {
+            executable = Files.writeString(root.resolve("protoc-test.cmd"), "@echo off\r\nexit /b 0\r\n");
+        }
         ProtobufCodegenRunner.Result result = new ProtobufCodegenRunner().run(new ProtobufCodegenOptions(
                 List.of(source), root.resolve("out"), executable, List.of(root), null, Duration.ofSeconds(5)));
         assertTrue(result.command().contains(executable.toString()));

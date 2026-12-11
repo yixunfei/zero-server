@@ -22,6 +22,12 @@
 
     <dependencies>
         <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+            <version>${jna.version}</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>group.zn.zero</groupId>
             <artifactId>zero-room</artifactId>
         </dependency>

@@ -1,5 +1,6 @@
 # 迁移说明
 
+- [Java 21 原生协议缓冲区与 WebSocket 写超时](20261211-native-buffer.zh-CN.md)
 - [v0.2.0 架构工具与源码迁移](20261211-builder-release.zh-CN.md)
 
 - [2026-12-02 逐模块接入审核](20261202-module-integration-audit.zh-CN.md)说明 JSON 载荷、缓存异常与 BOM 的迁移。

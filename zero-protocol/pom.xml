@@ -17,6 +17,12 @@
 
     <dependencies>
         <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+            <version>${jna.version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
             <groupId>group.zn.zero</groupId>
             <artifactId>zero-core</artifactId>
         </dependency>
