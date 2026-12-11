@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -65,6 +66,7 @@ public final class RunLocalScaffold {
         }
         Path projectDir = options.projectDir().toAbsolutePath().normalize();
         Manifest manifest = Manifest.read(projectDir.resolve(MANIFEST_FILE));
+        Properties selections = readSelections(projectDir.resolve("config/wizard-selections.properties"));
 
         System.out.println("Running zeroServer local scaffold smoke:");
         System.out.println("  projectDir: " + projectDir);
@@ -100,6 +102,7 @@ public final class RunLocalScaffold {
             requireOutput(runResult.output(), manifest.summaryPrefix(), "run summary prefix");
             ran = true;
         }
+        boolean networkVerified = !options.skipRun() && verifySelectedNetwork(projectDir, selections);
 
         System.out.println("zero-scaffold-runner=ok"
                 + "|template=" + manifest.template()
@@ -107,7 +110,36 @@ public final class RunLocalScaffold {
                 + "|inspected=true"
                 + "|tested=" + tested
                 + "|ran=" + ran
+                + "|networkVerified=" + networkVerified
                 + "|summaryPrefix=" + manifest.summaryPrefix());
+    }
+
+    private static Properties readSelections(final Path path) throws IOException {
+        if (!Files.isRegularFile(path)) {
+            throw new IllegalStateException("wizard selections file not found: " + path);
+        }
+        Properties selections = new Properties();
+        try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            selections.load(reader);
+        }
+        return selections;
+    }
+
+    private static boolean verifySelectedNetwork(final Path projectDir, final Properties selections)
+            throws IOException, InterruptedException {
+        boolean networkSelected = java.util.Arrays.stream(selections.getProperty("components", "").split(","))
+                .anyMatch("net"::equals);
+        if (!networkSelected) return false;
+        String mainClass = selections.getProperty("serverMainClass", "").trim();
+        String transport = selections.getProperty("transport", "none");
+        if (mainClass.isEmpty() && "none".equals(transport)) return false;
+        if (mainClass.isEmpty()) throw new IllegalStateException("selected network scaffold has no server entrypoint");
+        List<String> command = List.of(mavenCommand(projectDir), "-q", "-f",
+                projectDir.resolve("pom.xml").toString(), "-Dexec.mainClass=" + mainClass,
+                "-Dexec.args=--host=127.0.0.1 --port=0 --once", "exec:java");
+        CommandResult result = runCommand(command);
+        requireOutput(result.output(), transport + "-server=ready", "selected transport listener smoke");
+        return true;
     }
 
     private static void requireOutput(final String output, final String expected, final String label) {

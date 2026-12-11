@@ -34,4 +34,6 @@ public record PlayerLoginRequest(String accountId, String token, String traceId)
         }
         return current;
     }
+    /** 日志摘要隐藏认证材料与身份数据。 */
+    @Override public String toString() { return "PlayerLoginRequest[redacted]"; }
 }

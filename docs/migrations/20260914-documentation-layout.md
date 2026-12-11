@@ -4,7 +4,7 @@
 
 ## 新入口
 
-从[文档总览](../README.md)进入。根 README 只保留介绍和最短运行方式；[快速上手](../quickstart.zh-CN.md)统一三种场景；[能力矩阵](../capability-matrix.zh-CN.md)记录当前状态；[路线图](../optimization-roadmap.zh-CN.md)只列后续工作。
+从[文档总览](../README.md)进入。根 README 只保留介绍和最短运行方式；[快速上手](../quickstart.zh-CN.md)统一三种场景；[能力矩阵](../capability-matrix.zh-CN.md)记录当前状态；[路线图](../planning/prototype-roadmap.zh-CN.md)只列后续工作。
 
 ## 移动路径
 

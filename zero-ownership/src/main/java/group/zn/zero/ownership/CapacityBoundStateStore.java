@@ -29,6 +29,18 @@ public final class CapacityBoundStateStore<T> implements FencedStateStore<T> {
         }
     }
 
+    /** 查询收据同样受真实容量/等待/排空约束，不以空结果掩盖拒绝。 */
+    @Override
+    public Optional<StateCommitReceipt<T>> findReceipt(final StateCommitKey key) {
+        Objects.requireNonNull(key, "key");
+        try (CapacityBudget.Permit ignored = acquirePermit()) {
+            return delegate.findReceipt(key);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CapacityRejectedException("capacity wait interrupted");
+        }
+    }
+
     /** 提交状态前获取容量许可，底层结果原样返回。 */
     @Override
     public CommitResult<T> commit(final StateCommitRequest<T> request) {

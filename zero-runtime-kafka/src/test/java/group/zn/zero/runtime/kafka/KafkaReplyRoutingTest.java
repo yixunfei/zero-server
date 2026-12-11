@@ -40,7 +40,8 @@ class KafkaReplyRoutingTest {
                     Instant.EPOCH.plusSeconds(10), "signed");
             var original = new RpcRequest("correlation", "shared.reply", "service", "method", "trace",
                     Instant.now().plusSeconds(3), RpcMode.REQUEST_RESPONSE, "request.topic", "request.group",
-                    "partition", metadata, new byte[] {1, 2, 3});
+                    "partition", metadata, new byte[] {1, 2, 3})
+                    .withTraceParent("00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-00");
             lifecycle.request(original).toCompletableFuture().join();
             var routed = captured.get();
             assertEquals(settings.replyTopic(), routed.replyTopic());
@@ -48,6 +49,7 @@ class KafkaReplyRoutingTest {
             assertEquals(original.serviceName(), routed.serviceName());
             assertEquals(original.methodName(), routed.methodName());
             assertEquals(original.traceId(), routed.traceId());
+            assertEquals(original.traceParent(), routed.traceParent());
             assertEquals(original.timeoutAt(), routed.timeoutAt());
             assertEquals(original.mode(), routed.mode());
             assertEquals(original.topic(), routed.topic());

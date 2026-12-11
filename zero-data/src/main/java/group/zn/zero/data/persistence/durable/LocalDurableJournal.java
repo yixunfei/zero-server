@@ -118,11 +118,16 @@ public final class LocalDurableJournal implements AutoCloseable {
         if (previous == null && records.size() >= maxOperations) throw error("journal operation budget exceeded", null);
         try {
             byte[] frame = frame(record);
-            if (Files.size(path) > maxBytes - frame.length) compact();
-            if (Files.size(path) > maxBytes - frame.length) throw error("journal byte budget exceeded", null);
-            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
-                writeFully(channel, frame);
-                channel.force(true);
+            if (Files.size(path) > maxBytes - frame.length) {
+                // 将新状态直接写入压缩结果，避免为同一操作同时保留两份完整快照。
+                var latest = new LinkedHashMap<>(records);
+                latest.put(record.operationId(), record);
+                replace(latest.values(), retiredThrough);
+            } else {
+                try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+                    writeFully(channel, frame);
+                    channel.force(true);
+                }
             }
             records.put(record.operationId(), record);
             index(record);
@@ -171,8 +176,12 @@ public final class LocalDurableJournal implements AutoCloseable {
                 StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
             writeFully(channel, ByteBuffer.allocate(Long.BYTES).putLong(MAGIC).array());
             if (watermark != null) writeFully(channel, watermarkFrame(watermark));
-            for (DurableRecord record : retained) writeFully(channel, frame(record));
-            if (channel.size() > maxBytes) throw new IOException("compacted journal exceeds byte budget");
+            if (channel.size() > maxBytes) throw error("journal byte budget exceeded", null);
+            for (DurableRecord record : retained) {
+                byte[] encoded = frame(record);
+                if (channel.position() > maxBytes - encoded.length) throw error("journal byte budget exceeded", null);
+                writeFully(channel, encoded);
+            }
             channel.force(true);
         } catch (IOException failure) {
             throw error("compact durable journal failed", failure);

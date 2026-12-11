@@ -20,6 +20,7 @@
     </properties>
 
     <dependencies>
+__PROTOBUF_DEPENDENCY__
 __FRAMEWORK_DEPENDENCIES_XML__
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -30,7 +31,9 @@ __FRAMEWORK_DEPENDENCIES_XML__
     </dependencies>
 
     <build>
+__PROTOBUF_BUILD__
         <plugins>
+__PROTOBUF_PLUGINS__
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

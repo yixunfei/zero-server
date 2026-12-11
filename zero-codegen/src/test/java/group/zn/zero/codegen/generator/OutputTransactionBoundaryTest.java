@@ -54,6 +54,24 @@ class OutputTransactionBoundaryTest {
     }
 
     @Test
+    void changeBeforeCommitKeepsExternalBytesAndRecoveryJournal() throws Exception {
+        Path file = root.resolve("Value.java");
+        Files.writeString(file, "before");
+        var transaction = new OutputTransaction(root, path -> path.startsWith(root));
+        var mutations = List.of(new OutputTransaction.Mutation(file.toString(), "before", "after"));
+        assertThrows(IOException.class, () -> transaction.apply(mutations, new OutputTransaction.CommitHook() {
+            @Override public void beforeWrite(final int index) { }
+            @Override public void beforeCommit() throws IOException { Files.writeString(file, "external"); }
+        }));
+        assertEquals("external", Files.readString(file));
+        assertThrows(IOException.class, transaction::cleanupCommitted);
+        Files.writeString(file, "after");
+        transaction.recover();
+        assertEquals("before", Files.readString(file));
+        assertFalse(Files.exists(root.resolve(OutputTransaction.JOURNAL)));
+    }
+
+    @Test
     void cleanupFailureKeepsCommitAndRetryOnlyCleans() throws Exception {
         Path file = root.resolve("Value.java");
         Files.writeString(file, "before");

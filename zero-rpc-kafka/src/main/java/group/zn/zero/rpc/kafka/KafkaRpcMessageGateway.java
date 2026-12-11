@@ -1,5 +1,6 @@
 package group.zn.zero.rpc.kafka;
 
+import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -41,6 +42,11 @@ interface KafkaRpcMessageGateway extends AutoCloseable {
      */
     default void subscribe(final String topic, final String group, final KafkaRpcMessageListener listener) {
         subscribe(topic, listener);
+    }
+
+    /** 等待真实消费分区分配。无该能力的实现明确拒绝。 */
+    default void awaitAssignment(final String topic, final String group, final Duration timeout) {
+        throw KafkaRpcResourceException.create("kafka rpc consumer assignment observation unavailable");
     }
 
     /**

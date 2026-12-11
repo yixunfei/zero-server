@@ -177,6 +177,10 @@ public final class NewLocalGame {
         System.out.println("  --template <id>           Template. Default: local; use runtime for an empty kernel.");
         System.out.println("  --fromKeywords <words>    Select a template from business keywords.");
         System.out.println("  --components <ids>        Optional components, comma-separated.");
+        System.out.println("  --transport/--protocol    Typed transport and protocol choices.");
+        System.out.println("  --login/--governance      Typed login and communication governance choices.");
+        System.out.println("  --gm/--hotupdate          Typed GM and hot-update choices.");
+        System.out.println("  --configuration/--observability/--architecture  Typed runtime choices.");
         System.out.println("  --zeroVersion <version>   Override the framework dependency version.");
         System.out.println("  --listTemplates           Show the template catalog (requires Java 21+).");
         System.out.println("  --describeTemplate <id>   Show a template and its example command.");

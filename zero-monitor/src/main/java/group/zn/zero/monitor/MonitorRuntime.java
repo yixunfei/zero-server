@@ -9,6 +9,9 @@ import java.util.Objects;
  * <p>该门面用于一键接入本地指标注册、系统采样、Prometheus 导出、Grafana 模板和告警评估。
  * 本类不创建后台线程，生产调度由 starter 或统一线程管理模块提供。
  *
+ * <p>调用 collectOnce 刷新采样后用 exportPrometheus 读取文本。
+ * 需要周期采样时由组合根提供调度，停止调度后再释放被采样的资源。</p>
+ *
  * @author zn
  */
 public final class MonitorRuntime {

@@ -49,7 +49,7 @@ class LocalGameAsyncTest {
         SceneService scenes = unusedScenes();
         LocalGameObservation observation = new LocalGameObservation();
         LocalGameFlow flow = new LocalGameFlow(players, scenes, observation);
-        var dispatched = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, GameLoginProtocolDTOCodec.INSTANCE, login())
+        var dispatched = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, __LOCAL_LOGIN_PAYLOAD_CODEC__, login())
                 .toCompletableFuture();
         assertFalse(dispatched.isDone());
         assertEquals(0, observation.completedCount());
@@ -68,13 +68,15 @@ class LocalGameAsyncTest {
         PlayerService players = (PlayerService) Proxy.newProxyInstance(PlayerService.class.getClassLoader(),
                 new Class<?>[]{PlayerService.class}, (proxy, method, args) -> calls.getAndIncrement() == 0 ? first : second);
         var flow = new LocalGameFlow(players, unusedScenes(), new LocalGameObservation());
-        var a = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, GameLoginProtocolDTOCodec.INSTANCE, login()).toCompletableFuture();
-        var b = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, GameLoginProtocolDTOCodec.INSTANCE, login()).toCompletableFuture();
-        second.complete("second");
-        assertEquals("second", b.join());
+        var a = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, __LOCAL_LOGIN_PAYLOAD_CODEC__, login()).toCompletableFuture();
+        var b = flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL, __LOCAL_LOGIN_PAYLOAD_CODEC__, login()).toCompletableFuture();
+        var secondResult = new group.zn.zero.player.PlayerLoginResult("second", 2, "s2", "shared-trace");
+        second.complete(secondResult);
+        assertEquals(secondResult, b.join());
         assertFalse(a.isDone());
-        first.complete("first");
-        assertEquals("first", a.join());
+        var firstResult = new group.zn.zero.player.PlayerLoginResult("first", 1, "s1", "shared-trace");
+        first.complete(firstResult);
+        assertEquals(firstResult, a.join());
     }
 
     @Test
@@ -83,7 +85,7 @@ class LocalGameAsyncTest {
                 new Class<?>[]{PlayerService.class}, (proxy, method, args) -> { throw new IllegalArgumentException("private"); });
         var flow = new LocalGameFlow(players, unusedScenes(), new LocalGameObservation());
         var failure = assertThrows(CompletionException.class, () -> flow.dispatch(ProtocolIds.GAME_LOGIN_PROTOCOL,
-                GameLoginProtocolDTOCodec.INSTANCE, login()).toCompletableFuture().join());
+                __LOCAL_LOGIN_PAYLOAD_CODEC__, login()).toCompletableFuture().join());
         assertInstanceOf(ZeroException.class, failure.getCause());
         assertThrows(CompletionException.class, () -> flow.dispatch(-1, new byte[0]).toCompletableFuture().join());
     }

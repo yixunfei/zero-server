@@ -32,6 +32,8 @@ GameRuntime runtime = ProductionAssembly.builder(
 
 可以同时安装多个数据源，例如将 `game` 绑定 `mongo`，`audit` 绑定 `postgresql`。没有隐式默认源，也不会取数据源集合的第一项。Redis 数据按本节 Repository 契约接入，Redis 缓存通过 `CacheRuntime.CACHE_SERVICE` 接入，两者的配置开关独立。
 
+使用部署者预建表的 PostgreSQL 组合根可调用 `PostgresqlDataAdapter.repositoryFactoryForExistingTable(source, tableName, ioExecutor)`。入口先通过一条查询验证连接、预期列及读权限，之后创建 Repository 时跳过初始化 DDL。调用方提供有界自动提交连接，持有 DataSource 和执行器。关闭工厂等待实际存储操作结束，随后由调用方释放执行器及连接池。旧的 `repositoryFactory` 仍用于需要适配器初始化表的场景。
+
 ## 2. 业务入口
 
 ```java

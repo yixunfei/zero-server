@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import group.zn.zero.core.error.SystemErrorCode;
+import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.protocol.ProtocolDefinition;
 import group.zn.zero.protocol.ProtocolDirection;
 import group.zn.zero.protocol.codec.ProtocolCodec;
@@ -11,6 +12,7 @@ import group.zn.zero.rpc.RpcRequest;
 import group.zn.zero.rpc.RpcResponse;
 import group.zn.zero.rpc.codec.RpcCodecRegistry;
 import group.zn.zero.rpc.common.RpcMethod;
+import group.zn.zero.rpc.common.RpcCallMode;
 import group.zn.zero.rpc.common.RpcResult;
 import group.zn.zero.rpc.common.RpcService;
 import group.zn.zero.rpc.error.RpcErrorCode;
@@ -51,6 +53,31 @@ class RpcAsyncCompletionTest {
 
     /** 测试响应类型。 @author zn */
     record Value() { }
+
+    /** 异步发送失败也要保留请求上下文和 transport 的业务错误码。 */
+    @Test void onewayFailureCompletesAsRpcResult() {
+        var sent = new CompletableFuture<Void>();
+        RpcTransport transport = new RpcTransport() {
+            @Override public String name() { return "controlled"; }
+            @Override public CompletionStage<RpcResponse> request(final RpcRequest request) { throw new AssertionError(); }
+            @Override public CompletionStage<Void> oneway(final RpcRequest request) { return sent; }
+        };
+        var client = new RpcClientFactory(transport, new RpcCodecRegistry()).create(Sender.class);
+        var pending = client.send();
+        sent.completeExceptionally(ZeroException.of(RpcErrorCode.TRANSPORT_UNAVAILABLE));
+        var result = pending.toCompletableFuture().join();
+        assertEquals(RpcErrorCode.TRANSPORT_UNAVAILABLE, result.errorCode());
+        assertEquals("send", result.remoteMethod());
+        assertTrue(!result.correlationId().isBlank());
+    }
+
+    /** 单向服务契约。 @author zn */
+    @RpcService(name = "sender")
+    interface Sender {
+        /** @return 本地投递结果。 */
+        @RpcMethod(id = 1, mode = RpcCallMode.ONEWAY)
+        CompletionStage<RpcResult<Void>> send();
+    }
 
     /** 返回异步结果的服务契约。 @author zn */
     @RpcService(name = "async-completion")

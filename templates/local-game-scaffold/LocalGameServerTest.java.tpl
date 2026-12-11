@@ -28,12 +28,17 @@ class LocalGameServerTest {
             assertTrue(server.running());
             String address = server.bindAddress();
             port = Integer.parseInt(address.substring(address.lastIndexOf(':') + 1));
+            if (!"local-demo".equals("__WIZARD_LOGIN__")) {
+                __CLIENT_CLASS__.verifyUnboundIdentityRejected(address);
+                assertEquals(1, server.dispatchFailures());
+            } else {
             assertEquals(1001L, __CLIENT_CLASS__.smoke(address, server.runtime()).uid());
             ProtocolFrame response = __CLIENT_CLASS__.exchange(address, new ZeroBinaryFrameCodec(), invalidMove());
             assertEquals(group.zn.zero.protocol.ProtocolFeature.ERROR.mask(), response.flags());
             assertTrue(new String(response.payload(), StandardCharsets.UTF_8).contains("reason=ZERO-"));
             assertEquals(2, server.handledRequests());
             assertEquals(1, server.dispatchFailures());
+            }
         }
         assertFalse(server.running());
         server.close();
@@ -44,9 +49,16 @@ class LocalGameServerTest {
     }
 
     @Test
-    void rejectsPublicBindBeforeStartingResources() {
-        assertThrows(IllegalArgumentException.class, () -> __SERVER_CLASS__.start(
-                __SERVER_CLASS__.overrides(Map.of("zero.net.host", "0.0.0.0"))));
+    void publicBindIsRestrictedToExplicitDeploymentSelections() {
+        if ("true".equals("__ALLOW_EXTERNAL_BIND__")) {
+            try (var server = __SERVER_CLASS__.start(__SERVER_CLASS__.overrides(Map.of(
+                    "zero.net.host", "0.0.0.0", "zero.net.port", "0")))) {
+                assertTrue(server.running());
+            }
+        } else {
+            assertThrows(IllegalArgumentException.class, () -> __SERVER_CLASS__.start(
+                    __SERVER_CLASS__.overrides(Map.of("zero.net.host", "0.0.0.0"))));
+        }
     }
 
     @Test
@@ -65,9 +77,13 @@ class LocalGameServerTest {
         request.uid = 1001L;
         request.sceneId = "never-entered";
         request.traceId = "trace-tcp-failure";
+        return new ProtocolFrame(ProtocolIds.GAME_MOVE_PROTOCOL, 1, 0, null, __SERVER_TEST_MOVE_PAYLOAD__);
+    }
+
+    private static byte[] encodeMove(final GameMoveProtocolDTO request) {
         try (ZeroWriter writer = new ZeroWriter()) {
             GameMoveProtocolDTOCodec.INSTANCE.write(writer, request);
-            return new ProtocolFrame(ProtocolIds.GAME_MOVE_PROTOCOL, 1, 0, null, writer.toByteArray());
+            return writer.toByteArray();
         }
     }
 }

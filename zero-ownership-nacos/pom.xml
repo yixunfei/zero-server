@@ -1,0 +1,11 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>group.zn.zero</groupId><artifactId>zero-parent</artifactId><version>0.1.2-SNAPSHOT</version><relativePath>../zero-parent/pom.xml</relativePath></parent>
+  <artifactId>zero-ownership-nacos</artifactId>
+  <description>Optional Nacos directory for the owned-state prototype.</description>
+  <dependencies>
+    <dependency><groupId>group.zn.zero</groupId><artifactId>zero-ownership-prototype</artifactId></dependency>
+    <dependency><groupId>group.zn.zero</groupId><artifactId>zero-rpc-discovery</artifactId></dependency>
+    <dependency><groupId>group.zn.zero</groupId><artifactId>zero-discovery-nacos</artifactId></dependency>
+  </dependencies>
+</project>

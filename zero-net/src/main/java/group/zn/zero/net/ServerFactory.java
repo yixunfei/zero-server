@@ -4,6 +4,7 @@ import group.zn.zero.net.http.HttpRequestHandler;
 import group.zn.zero.net.netty.NettyHttpServer;
 import group.zn.zero.net.netty.NettyTcpServer;
 import group.zn.zero.net.netty.NettyUdpServer;
+import group.zn.zero.net.netty.NettyWebSocketServer;
 import group.zn.zero.net.netty.UdpSessionOptions;
 import group.zn.zero.net.lifecycle.ProductionNetworkLifecycle;
 import group.zn.zero.protocol.codec.ProtocolFrameCodec;
@@ -84,6 +85,53 @@ public final class ServerFactory {
             final HttpRequestHandler handler,
             final Executor executor) {
         return new NettyHttpServer(options, handler, executor);
+    }
+
+    /**
+     * 创建使用默认 {@code /ws} 路径的 WebSocket 服务器。
+     *
+     * @param options WebSocket 配置；不可为空。
+     * @param frameCodec 协议帧编解码器；不可为空。
+     * @param handler 协议帧处理器；不可为空。
+     * @param listener 连接监听器；不可为空。
+     * @param executor 业务执行器；不可为空。
+     * @return WebSocket 服务器；不可为空；调用方负责生命周期。
+     */
+    public static IServer websocket(final ServerOptions options,
+            final ProtocolFrameCodec frameCodec, final ServerFrameHandler handler,
+            final ConnectionListener listener, final Executor executor) {
+        return websocket(options, "/ws", frameCodec, handler, listener, executor);
+    }
+
+    /**
+     * 创建使用默认二进制 codec、默认路径和空生命周期监听器的 WebSocket 服务。
+     *
+     * @param options WebSocket 配置；不可为空。
+     * @param handler 协议帧处理器；不可为空。
+     * @param executor 业务执行器；不可为空。
+     * @return WebSocket 服务器；不可为空；调用方负责生命周期。
+     */
+    public static IServer websocket(final ServerOptions options,
+            final ServerFrameHandler handler, final Executor executor) {
+        return websocket(options, new ZeroBinaryFrameCodec(), handler, new ConnectionListener() {
+        }, executor);
+    }
+
+    /**
+     * 创建 WebSocket 服务器。
+     *
+     * @param options WebSocket 配置；不可为空。
+     * @param path WebSocket 握手路径；必须以 {@code /} 开头。
+     * @param frameCodec 协议帧编解码器；不可为空。
+     * @param handler 协议帧处理器；不可为空。
+     * @param listener 连接监听器；不可为空。
+     * @param executor 业务执行器；不可为空。
+     * @return WebSocket 服务器；不可为空；调用方负责生命周期。
+     */
+    public static IServer websocket(final ServerOptions options, final String path,
+            final ProtocolFrameCodec frameCodec, final ServerFrameHandler handler,
+            final ConnectionListener listener, final Executor executor) {
+        return new NettyWebSocketServer(options, path, frameCodec, handler, listener, executor);
     }
 
     /**

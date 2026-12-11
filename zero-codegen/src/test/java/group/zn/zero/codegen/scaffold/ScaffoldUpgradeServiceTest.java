@@ -85,7 +85,14 @@ class ScaffoldUpgradeServiceTest {
         String application = Files.readString(
                 project.resolve("src/main/java/group/zn/sample/game/SampleGameApplication.java"), StandardCharsets.UTF_8);
 
-        String migrated = new ScaffoldUpgradeService().migrate(project);
+        ScaffoldUpgradeService service = new ScaffoldUpgradeService();
+        try (var ignored = ScaffoldUpgradeService.acquireLock(project)) {
+            ScaffoldUpgradeService.ScaffoldUpgradeException failure = assertThrows(
+                    ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.migrate(project));
+            assertEquals("SCAFFOLD-UPGRADE-LOCKED", failure.code());
+            assertEquals(legacy, Files.readString(manifest, StandardCharsets.UTF_8));
+        }
+        String migrated = service.migrate(project);
 
         assertTrue(migrated.contains("\"ownershipSchemaVersion\": 1"));
         assertEquals(application, Files.readString(

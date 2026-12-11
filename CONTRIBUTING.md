@@ -1,5 +1,9 @@
 # Contributing to zeroServer
 
+产品主目标是按游戏需求生成独立服务端原型。新增产品功能应先说明用户流程、业务规则、输出工程和验收场景，再列需要的模块；模块数量不是完成标准。需求缺少现成实现时应保留并规划，不能静默降格为已有模板。
+
+当前方向见[产品设计](docs/product-design.zh-CN.md)，任务顺序见[原型生成路线](docs/planning/prototype-roadmap.zh-CN.md)，职责与源码位置见[仓库组织](docs/planning/repository-organization.zh-CN.md)。
+
 感谢你愿意参与 zeroServer。无论是缺陷报告、文档修正、性能证据、Adapter、示例还是完整功能，都欢迎通过 GitHub 协作。
 
 ## 开始之前
@@ -21,6 +25,14 @@ cd zero-server
 java scripts/ZeroLocalDoctor.java
 mvn -B -ntp test
 ```
+
+## 创建工具开发
+
+已确认的新方向是先完善[架构选型与接口](docs/prototype/options/README.md)，完整使用 Flutter/Dart 重写工具，再按确认架构补全服务端代码。当前 Java 向导/REST 是待替代实现；下方命令仍用于维护旧工具，不是新架构要求。
+
+Java CLI/REST 位于 `tools/prototype-wizard/`，Flutter 位于 `tools/prototype-desktop/`，独立于根运行时 Reactor。移动路径或修改入口后，验证 Java 构建/测试、Flutter analyze/test、Windows 构建及所影响的服务定位/打包；根 `mvn test` 不会代替这些检查。
+
+生成器变更要在输出工程中验证已承诺的业务行为，不能仅检查模板渲染成功。需求规格与目标交付约定见 [prototype 文档](docs/prototype/README.md)。
 
 ## 设计边界
 

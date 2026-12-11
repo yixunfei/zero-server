@@ -20,7 +20,8 @@ public interface CacheLoader<K, V> {
      * 加载缓存值。
      *
      * @param key 缓存键；不可为空。
-     * @return 缓存值；为空表示可写入负缓存；线程安全性由实现声明。
+     * @return 表示实际加载完成的非空阶段；阶段中的 Optional.empty 表示可写入负缓存。
+     *         加载器负责自身 I/O 期限和实际终止，线程安全性由实现声明。
      */
     CompletionStage<Optional<V>> load(K key);
 

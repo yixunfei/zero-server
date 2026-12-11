@@ -64,6 +64,20 @@ class LogPipelineSecurityTest {
         assertSensitiveRejected(record(Map.of(), "connect mongodb+srv://user:secret@cluster/game"));
     }
 
+    /** Bearer值不能通过改为普通属性名或消息绕开同一个默认安全门。 */
+    @Test void bearerValuesAreRejectedAtBothFieldAndMessageBoundaries() {
+        for (String value : List.of("Bearer synthetic-secret", "failure: bEaReR\t synthetic-secret", "Bearer x")) {
+            assertSensitiveRejected(record(Map.of("route", value)));
+            assertSensitiveRejected(record(Map.of(), value));
+        }
+        InMemoryLogSink sink = new InMemoryLogSink();
+        var pipeline = new LogPipeline(List.of(), sink);
+        for (String value : List.of("Bearer", "Bearer  ", "xBearer value", "/path/bearer/name")) {
+            pipeline.append(record(Map.of("route", value)));
+        }
+        assertEquals(4, sink.records().size());
+    }
+
     /**
      * 验证默认标识字段使用固定文本脱敏且不修改原记录。
      */

@@ -11,7 +11,7 @@ import java.util.Objects;
  * @param ttlJitter TTL 抖动上限。
  * @param maxLocalEntries 本地缓存最大条目数。
  * @param maxConcurrentLoads 最大并发加载数。
- * @param allowStaleOnBackendFailure 后端失败时是否允许返回过期本地值。
+ * @param allowStaleOnBackendFailure 保留的配置校验位；目前只允许 false，true 明确拒绝。
  * @param loadTimeout 单次加载最长等待时间；必须为正数。
  * @param writeTimeout 已准入写入的观察期限；结果超时不撤销物理写入，必须为正数。
  * @author zn
@@ -26,7 +26,7 @@ public record CachePolicy(
         Duration loadTimeout,
         Duration writeTimeout) {
 
-    /** 默认加载超时，防止无响应加载永久占用单飞许可。 */
+    /** 默认加载观察期限。实际加载完成后才归还并发许可。 */
     public static final Duration DEFAULT_LOAD_TIMEOUT = Duration.ofSeconds(3);
 
     /** 默认写入观察期限；不是后端取消期限。 */
@@ -39,7 +39,7 @@ public record CachePolicy(
      * @param ttlJitter TTL 抖动上限。
      * @param maxLocalEntries 本地容量。
      * @param maxConcurrentLoads 并发加载上限。
-     * @param allowStaleOnBackendFailure 后端失败时是否允许旧值。
+     * @param allowStaleOnBackendFailure 目前只允许 false；尚未实现有界旧值回退。
      * @throws IllegalArgumentException 当时间或容量不合法时抛出。
      */
     public CachePolicy(final Duration ttl, final Duration negativeTtl, final Duration ttlJitter,
@@ -80,11 +80,15 @@ public record CachePolicy(
      * @throws IllegalArgumentException 当有效期、容量或并发数非法时抛出。
      */
     public CachePolicy {
+        if (allowStaleOnBackendFailure) {
+            throw new IllegalArgumentException("allowStaleOnBackendFailure=true is not supported");
+        }
         ttl = positive(ttl, "ttl");
         negativeTtl = positive(negativeTtl, "negativeTtl");
         ttlJitter = nonNegative(ttlJitter, "ttlJitter");
         loadTimeout = positive(loadTimeout, "loadTimeout");
         writeTimeout = positive(writeTimeout, "writeTimeout");
+        loadTimeout.toNanos();
         writeTimeout.toNanos();
         if (maxLocalEntries <= 0) {
             throw new IllegalArgumentException("maxLocalEntries must be positive");

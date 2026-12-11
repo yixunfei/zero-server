@@ -62,8 +62,8 @@ public record RpcServiceInstance(
         groupName = defaultText(groupName, RpcDiscoveryMetadata.DEFAULT_GROUP_NAME);
         clusterName = defaultText(clusterName, RpcDiscoveryMetadata.DEFAULT_CLUSTER_NAME);
         zone = defaultText(zone, RpcDiscoveryMetadata.DEFAULT_ZONE);
-        if (weight < 0.0D) {
-            throw new IllegalArgumentException("weight must be greater than or equal to 0");
+        if (!Double.isFinite(weight) || weight < 0.0D) {
+            throw new IllegalArgumentException("weight must be finite and greater than or equal to 0");
         }
         attributes = Map.copyOf(Objects.requireNonNull(attributes, "attributes"));
     }

@@ -3,6 +3,7 @@ package group.zn.zero.net.netty;
 import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.net.ConnectionListener;
 import group.zn.zero.net.ServerFrameHandler;
+import group.zn.zero.net.RequestDeadline;
 import group.zn.zero.net.error.NetErrorCode;
 import group.zn.zero.net.lifecycle.ProductionNetworkConnectionAttributes;
 import group.zn.zero.net.lifecycle.ProductionNetworkLifecycle;
@@ -55,7 +56,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     /** 实际使用的 codec。 */
     private final group.zn.zero.protocol.codec.ProtocolFrameCodec codec;
     /** 所有连接共享的出站预算。 */
-    private final OutboundBudget outboundBudget;
+    private final NettyOutboundPolicy outboundBudget;
 
     /**
      * 单连接 production lifecycle 会话。
@@ -68,11 +69,10 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     /** 是否已有一个顺序帧正在执行业务或等待响应写入完成；仅 EventLoop 访问。 */
     private AcceptedFrame activeOrderedFrame;
 
-    /** 包含活动帧的准入计数；仅 EventLoop 访问。 */
-    private int orderedFrameCount;
-
-    /** 包含活动帧的准入字节；仅 EventLoop 访问。 */
-    private long orderedFrameBytes;
+    /** 顺序和并发模式共享的有界入站/期限责任。 */
+    private final NettyInboundRequests requests;
+    /** 同一连接终止只通知一次，避免超时与晚完成重复失败。 */
+    private final java.util.concurrent.atomic.AtomicBoolean failed = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** Channel 是否仍处于 active 状态；仅 EventLoop 访问。 */
     private boolean channelActive;
@@ -122,13 +122,28 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
             final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
             final group.zn.zero.net.ServerOptions options,
             final group.zn.zero.protocol.codec.ProtocolFrameCodec codec, final OutboundBudget outboundBudget) {
+        this(frameHandler, connectionListener, handlerExecutor, productionLifecycle, options, codec,
+                new NettyOutboundPolicy(java.time.Duration.ofSeconds(10), outboundBudget));
+    }
+
+    /** 借用明确服务策略，所有连接共享同一出站计数。 */
+    NettyFrameChannelHandler(final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final group.zn.zero.net.ServerOptions options,
+            final group.zn.zero.protocol.codec.ProtocolFrameCodec codec, final NettyOutboundPolicy outboundBudget) {
         this.options = options;
+        this.requests = new NettyInboundRequests(options);
         this.codec = codec;
         this.outboundBudget = outboundBudget;
         this.frameHandler = Objects.requireNonNull(frameHandler, "frameHandler");
         this.connectionListener = Objects.requireNonNull(connectionListener, "connectionListener");
         this.handlerExecutor = Objects.requireNonNull(handlerExecutor, "handlerExecutor");
         this.productionLifecycle = productionLifecycle;
+    }
+
+    @Override
+    public void handlerAdded(final ChannelHandlerContext context) {
+        NettyAcceptedChannel.registerRequests(context.channel(), requests);
     }
 
     /**
@@ -138,6 +153,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
      */
     @Override
     public void channelActive(final ChannelHandlerContext context) {
+        if (!NettyAcceptedChannel.initializationAllowed(context.channel())) { context.close(); return; }
         channelActive = true;
         connection = new NettyConnection(context.channel().id().asLongText(), context.channel(), codec, options, outboundBudget);
         io.netty.handler.ssl.SslHandler sslHandler = context.pipeline().get(io.netty.handler.ssl.SslHandler.class);
@@ -146,26 +162,27 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
                     context,
                     connection,
                     productionLifecycle,
-                    frame -> submitAcceptedFrame(context, frame),
+                    requests,
+                    (frame, request) -> submitAcceptedFrame(context, frame, request),
                     this::openListener,
                     cause -> notifyListenerException(context, cause));
         }
         if (sslHandler != null) {
             sslHandler.handshakeFuture().addListener(future -> {
-                if (future.isSuccess()) {
+                if (future.isSuccess() && NettyAcceptedChannel.transportReady(context.channel())) {
                     connection.attributes().put(ProductionNetworkConnectionAttributes.TLS_ESTABLISHED, Boolean.TRUE);
                     // The handshake callback already runs on this channel's EventLoop. Start the
                     // lifecycle inline so the first decrypted frame cannot overtake initialization.
                     startProductionLifecycle();
+                    if (productionLifecycle == null) openListener();
                 } else {
                     context.close();
                 }
             });
         }
-        if (productionLifecycle == null) {
-            openListener();
-        } else if (sslHandler == null) {
-            startProductionLifecycle();
+        if (sslHandler == null && NettyAcceptedChannel.transportReady(context.channel())) {
+            if (productionLifecycle == null) openListener();
+            else startProductionLifecycle();
         }
         context.fireChannelActive();
     }
@@ -178,6 +195,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     @Override
     public void channelInactive(final ChannelHandlerContext context) {
         channelActive = false;
+        requests.close();
         discardQueuedFrames();
         if (connection != null) {
             if (productionSession != null) {
@@ -198,6 +216,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
      */
     @Override
     protected void channelRead0(final ChannelHandlerContext context, final ProtocolFrame frame) {
+        if (requests.draining() || !NettyAcceptedChannel.initializationAllowed(context.channel())) return;
         if (connection == null) {
             fireException(context, ZeroException.of(
                     NetErrorCode.HANDLER_FAILED,
@@ -205,11 +224,15 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
                     null));
             return;
         }
-        if (productionLifecycle != null && (!productionStarted
-                || productionSession == null || !productionSession.onFrame(frame))) {
+        var deadline = RequestDeadline.after(options.frameRequestTimeout());
+        if (productionLifecycle != null) {
+            if (productionStarted && productionSession != null) productionSession.onFrame(frame, deadline);
             return;
         }
-        submitAcceptedFrame(context, frame);
+        try {
+            var request = requests.admit(context, frame, deadline, failure -> fireException(context, failure));
+            if (request != null) submitAcceptedFrame(context, frame, request);
+        } catch (RuntimeException | Error failure) { fireException(context, failure); }
     }
 
     /**
@@ -220,6 +243,8 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
      */
     @Override
     public void exceptionCaught(final ChannelHandlerContext context, final Throwable cause) {
+        if (!failed.compareAndSet(false, true)) return;
+        channelActive = false;
         if (productionSession != null) {
             productionSession.onChannelError(cause);
         }
@@ -230,27 +255,15 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
         }
     }
 
-    private void submitAcceptedFrame(final ChannelHandlerContext context, final ProtocolFrame frame) {
-        if (!contextIsActive()) return;
+    private void submitAcceptedFrame(final ChannelHandlerContext context, final ProtocolFrame frame,
+            final NettyInboundRequests.Request request) {
+        if (!contextIsActive()) { completeRequest(context, request); return; }
         if (preserveTcpFrameOrder()) {
-            long bytes = retainedBytes(frame);
-            if (orderedFrameCount >= options.tuning().maxOrderedInboundFrames()
-                    || bytes > options.tuning().maxOrderedInboundBytes() - orderedFrameBytes) {
-                channelActive = false;
-                completeProductionFrame(context);
-                discardQueuedFrames();
-                fireException(context, ZeroException.of(NetErrorCode.INBOUND_OVERFLOW,
-                        "ordered inbound overflow: frames=" + orderedFrameCount + ", bytes=" + orderedFrameBytes
-                                + ", required=" + bytes, null));
-                return;
-            }
-            orderedFrameCount++;
-            orderedFrameBytes += bytes;
-            orderedFrames.add(new AcceptedFrame(context, frame, admittedIdentity()));
+            orderedFrames.add(new AcceptedFrame(context, frame, admittedIdentity(), request));
             submitNextOrderedFrame();
             return;
         }
-        submitConcurrentFrame(context, frame, admittedIdentity());
+        submitConcurrentFrame(context, frame, admittedIdentity(), request);
     }
 
     /**
@@ -259,10 +272,11 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     private void submitConcurrentFrame(
             final ChannelHandlerContext context,
             final ProtocolFrame frame,
-            final SecurityContext admittedIdentity) {
+            final SecurityContext admittedIdentity, final NettyInboundRequests.Request request) {
         try {
-            handlerExecutor.execute(() -> invokeHandler(context, frame, admittedIdentity));
+            handlerExecutor.execute(() -> invokeHandler(context, frame, admittedIdentity, request));
         } catch (RuntimeException | Error ex) {
+            request.complete();
             completeProductionFrame(context);
             ZeroException wrapped = ZeroException.of(NetErrorCode.HANDLER_FAILED, "submit net handler failed", ex);
             fireException(context, wrapped);
@@ -293,11 +307,12 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
      */
     private void invokeOrderedHandler(final AcceptedFrame accepted) {
         try {
-            CompletionStage<List<ProtocolFrame>> stage = invokeHandlerStage(accepted.frame(), accepted.securityContext());
-            stage.whenComplete((responses, cause) -> executeOnEventLoop(
-                    accepted.context(), () -> orderedHandlerCompleted(accepted, responses, cause)));
+            CompletionStage<List<ProtocolFrame>> stage = invokeHandlerStage(
+                    accepted.frame(), accepted.securityContext(), accepted.request());
+            stage.whenComplete((responses, cause) -> resumeRequest(accepted.context(), accepted.request(),
+                    () -> orderedHandlerCompleted(accepted, responses, cause), cause));
         } catch (Throwable ex) {
-            executeOnEventLoop(accepted.context(), () -> failOrderedFrame(accepted, ex));
+            resumeRequest(accepted.context(), accepted.request(), () -> failOrderedFrame(accepted, ex), ex);
         }
     }
 
@@ -317,10 +332,10 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
             failOrderedFrame(accepted, asHandlerException(cause));
             return;
         }
-        CompletionStage<Void> sent = writeResponses(responses);
+        CompletionStage<Void> sent = writeResponses(responses, accepted.request());
         try {
-            sent.whenComplete((ignored, failure) -> executeOnEventLoop(
-                    accepted.context(), () -> orderedResponseCompleted(accepted, failure)));
+            sent.whenComplete((ignored, failure) -> resumeRequest(accepted.context(), accepted.request(),
+                    () -> orderedResponseCompleted(accepted, failure), failure));
         } catch (RuntimeException | Error ex) {
             failOrderedFrame(accepted, asHandlerException(ex));
         }
@@ -364,28 +379,23 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     }
 
     private void releaseOrderedFrame(final AcceptedFrame accepted) {
-        orderedFrameCount--;
-        orderedFrameBytes -= retainedBytes(accepted.frame());
-        completeProductionFrame(accepted.context());
-    }
-
-    private static long retainedBytes(final ProtocolFrame frame) {
-        return 128L + frame.payloadLength() + frame.extensionLength();
+        if (accepted.request().complete()) completeProductionFrame(accepted.context());
     }
 
     private void invokeHandler(final ChannelHandlerContext context, final ProtocolFrame frame,
-            final SecurityContext securityContext) {
+            final SecurityContext securityContext, final NettyInboundRequests.Request request) {
         try {
-            CompletionStage<List<ProtocolFrame>> stage = invokeHandlerStage(frame, securityContext);
+            CompletionStage<List<ProtocolFrame>> stage = invokeHandlerStage(frame, securityContext, request);
             stage.whenComplete((responses, cause) -> {
-                completeProductionFrame(context);
                 if (cause != null) {
+                    completeRequest(context, request);
                     fireException(context, asHandlerException(cause));
                     return;
                 }
                 // 写出与 fireException/close 统一串行化到 EventLoop，避免并发关闭导致 write 丢失。
-                executeOnEventLoop(context, () -> {
+                resumeRequest(context, request, () -> {
                     if (!context.channel().isActive()) {
+                        completeRequest(context, request);
                         if (responses != null && !responses.isEmpty()) {
                             fireException(context, ZeroException.of(NetErrorCode.SEND_FAILED,
                                     "connection closed before response write", null));
@@ -393,18 +403,20 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
                         return;
                     }
                     try {
-                        writeResponses(responses).whenComplete((ignored, failure) -> {
+                        writeResponses(responses, request).whenComplete((ignored, failure) -> {
+                            completeRequest(context, request);
                             if (failure != null) {
                                 fireException(context, asHandlerException(failure));
                             }
                         });
                     } catch (RuntimeException | Error ex) {
+                        completeRequest(context, request);
                         fireException(context, asHandlerException(ex));
                     }
-                });
+                }, null);
             });
         } catch (Throwable ex) {
-            completeProductionFrame(context);
+            completeRequest(context, request);
             fireException(context, asHandlerException(ex));
         }
     }
@@ -414,31 +426,39 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
      */
     private CompletionStage<List<ProtocolFrame>> invokeHandlerStage(
             final ProtocolFrame frame,
-            final SecurityContext securityContext) {
+            final SecurityContext securityContext, final NettyInboundRequests.Request request) {
+        request.enter("handler");
+        if (!connection.initializationAllowed()) return CompletableFuture.completedFuture(List.of());
         if (securityContext != null && (securityContext.expired(java.time.Instant.now())
                 || securityContext != connection.attributes()
                 .get(group.zn.zero.net.lifecycle.ProductionNetworkConnectionAttributes.SECURITY_CONTEXT).orElse(null))) {
             throw ZeroException.of(NetErrorCode.UNAUTHENTICATED, "frame authentication changed before execution", null);
         }
-        return securityContext == null
-                ? Objects.requireNonNull(frameHandler.handle(connection, frame), "handlerStage")
-                : SecurityContextBridge.with(securityContext,
-                        () -> Objects.requireNonNull(frameHandler.handle(connection, frame), "handlerStage"));
+        java.util.function.Supplier<CompletionStage<List<ProtocolFrame>>> invoke =
+                () -> Objects.requireNonNull(frameHandler.handle(connection, frame, request.deadline()), "handlerStage");
+        return securityContext == null ? SecurityContextBridge.without(invoke) : SecurityContextBridge.with(securityContext, invoke);
+    }
+
+    private void completeRequest(final ChannelHandlerContext context, final NettyInboundRequests.Request request) {
+        if (request.complete()) completeProductionFrame(context);
     }
 
     private void completeProductionFrame(final ChannelHandlerContext context) {
-        if (productionSession == null) {
+        if (productionSession == null || !context.channel().isActive()) {
             return;
         }
-        context.executor().execute(productionSession::onFrameCompleted);
+        if (context.executor().inEventLoop()) productionSession.onFrameCompleted();
+        else {
+            try { context.executor().execute(productionSession::onFrameCompleted); }
+            catch (java.util.concurrent.RejectedExecutionException rejected) { eventLoopRejected(context, rejected); }
+        }
     }
 
-    private CompletionStage<Void> writeResponses(final List<ProtocolFrame> responses) {
+    private CompletionStage<Void> writeResponses(final List<ProtocolFrame> responses, final NettyInboundRequests.Request request) {
         try {
+            request.enter("response-write");
             Objects.requireNonNull(responses, "responses");
-            return Objects.requireNonNull(responses.size() == 1
-                            ? connection.sendFrame(Objects.requireNonNull(responses.getFirst(), "response"))
-                            : connection.sendFrames(List.copyOf(responses)),
+            return Objects.requireNonNull(connection.sendFrames(List.copyOf(responses), request.deadline()),
                     "responseWriteStage");
         } catch (RuntimeException | Error ex) {
             return CompletableFuture.failedStage(asHandlerException(ex));
@@ -459,15 +479,23 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
 
     /** Channel 未关闭时才允许顺序队列继续推进。 */
     private boolean contextIsActive() {
-        return channelActive && connection != null;
+        return channelActive && connection != null && connection.initializationAllowed();
     }
 
-    /** 将外部 CompletionStage 回调切回当前 Channel EventLoop。 */
-    private void executeOnEventLoop(final ChannelHandlerContext context, final Runnable task) {
+    /** 实际工作完成后切回EventLoop；拒绝时只归还线程安全owner，不在外部线程推进状态机。 */
+    private void resumeRequest(final ChannelHandlerContext context, final NettyInboundRequests.Request request,
+            final Runnable task, final Throwable cause) {
         if (context.executor().inEventLoop()) {
             task.run();
         } else {
-            context.executor().execute(task);
+            try { context.executor().execute(task); }
+            catch (java.util.concurrent.RejectedExecutionException rejected) {
+                request.complete();
+                Throwable failure = cause == null ? ZeroException.of(NetErrorCode.SEND_FAILED,
+                        "EventLoop rejected request completion; response outcome may be unknown", rejected) : cause;
+                if (cause != null && cause != rejected) cause.addSuppressed(rejected);
+                eventLoopRejected(context, failure);
+            }
         }
     }
 
@@ -480,7 +508,11 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
 
     private void fireException(final ChannelHandlerContext context, final Throwable cause) {
         // context.fireExceptionCaught 从下一个节点开始，会绕过本处理器的监听和关闭逻辑。
-        context.executor().execute(() -> exceptionCaught(context, cause));
+        try { context.executor().execute(() -> exceptionCaught(context, cause)); }
+        catch (java.util.concurrent.RejectedExecutionException rejected) {
+            if (cause != rejected) cause.addSuppressed(rejected);
+            eventLoopRejected(context, cause);
+        }
     }
 
     private void notifyListenerException(
@@ -488,7 +520,19 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
             final Throwable cause) {
         Objects.requireNonNull(context, "context");
         Throwable currentCause = Objects.requireNonNull(cause, "cause");
-        context.executor().execute(() -> safeException(connection, currentCause));
+        try { context.executor().execute(() -> safeException(connection, currentCause)); }
+        catch (java.util.concurrent.RejectedExecutionException rejected) {
+            if (currentCause != rejected) currentCause.addSuppressed(rejected);
+            eventLoopRejected(context, currentCause);
+        }
+    }
+
+    /** EventLoop已拒绝时的最小线程安全终止；禁止访问其顺序队列/production状态。 */
+    private void eventLoopRejected(final ChannelHandlerContext context, final Throwable cause) {
+        requests.close();
+        if (!failed.compareAndSet(false, true)) return;
+        try { safeException(connection, asHandlerException(cause)); }
+        finally { if (context.channel().isOpen()) context.close(); }
     }
 
     private void safeOpen(final NettyConnection current) {
@@ -500,7 +544,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     }
 
     private void openListener() {
-        if (listenerOpened) {
+        if (listenerOpened || connection == null || !connection.initializationAllowed()) {
             return;
         }
         listenerOpened = true;
@@ -508,7 +552,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     }
 
     private void startProductionLifecycle() {
-        if (productionStarted || productionSession == null) {
+        if (productionStarted || productionSession == null || !connection.initializationAllowed()) {
             return;
         }
         productionStarted = true;
@@ -541,6 +585,7 @@ final class NettyFrameChannelHandler extends SimpleChannelInboundHandler<Protoco
     private record AcceptedFrame(
             ChannelHandlerContext context,
             ProtocolFrame frame,
-            SecurityContext securityContext) {
+            SecurityContext securityContext,
+            NettyInboundRequests.Request request) {
     }
 }

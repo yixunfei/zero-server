@@ -14,7 +14,12 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
-/** Local in-memory room service. All mutations are dispatched on the room lane. */
+/**
+ * Local in-memory room service. All mutations are dispatched on the room lane.
+ *
+ * <p>将同一房间的变更交给 room lane；通过 snapshot 查看已提交状态。
+ * 断连与离开使用不同命令，支持重连的业务须保留断连玩家的房间身份。</p>
+ */
 public final class LocalRoomService {
     /** 默认保留的内存事件历史条数。 */
     public static final int DEFAULT_EVENT_HISTORY_CAPACITY = 1024;
@@ -63,6 +68,29 @@ public final class LocalRoomService {
         finally { room.admission.start(); }
         return initial;
     }
+    /**
+     * 从已持久化的完整状态恢复房间，不恢复事件历史或外部连接。
+     *
+     * <p>启动阶段调用；调用方负责在恢复完成前阻止业务命令。快照与统计必须来自同一
+     * 检查点，事件序号与统计不变量由本入口校验，拒绝半成品或不支持的状态。
+     *
+     * @param snapshot 完整房间快照；不可为空。
+     * @param stats 同一检查点的统计；不可为空且各项非负。
+     * @param reconnectWindowMillis 创建时确定的断线窗口；不可为负。
+     * @throws IllegalArgumentException 快照内容、统计或恢复预算非法。
+     * @throws IllegalStateException 房间已存在。
+     */
+    public void restore(RoomSnapshot snapshot, RoomStats stats, long reconnectWindowMillis) {
+        RoomRecoveryState recovery = new RoomRecoveryState(snapshot, stats, reconnectWindowMillis);
+        MutableRoom restored = new MutableRoom(recovery.snapshot().roomId(), snapshot.capacity(),
+                recovery.reconnectWindowMillis(), eventHistoryCapacity);
+        restored.events.clear();
+        restored.droppedEvents = snapshot.sequence() + 1;
+        restored.restore(new RoomView(snapshot, stats));
+        restored.admission.start();
+        if (rooms.putIfAbsent(snapshot.roomId(), restored) != null) throw failure("room already exists");
+    }
+
     /** 读取最近一次完整提交的不可变快照；线程安全，不会观察到部分成员变更。 */
     public RoomSnapshot snapshot(RoomId id) { return room(id).view.snapshot(); }
     /** 读取最近提交的不可变统计；线程安全；与单独的 snapshot 调用不组成事务。 */
@@ -88,10 +116,12 @@ public final class LocalRoomService {
         MutableRoom current = room(id);
         synchronized (current.events) {
             long first = current.events.isEmpty() ? -1 : current.events.getFirst().sequence();
-            long latest = current.events.isEmpty() ? -1 : current.events.getLast().sequence();
+            long latest = current.events.isEmpty() ? current.view.snapshot().sequence() : current.events.getLast().sequence();
+            boolean gap = current.droppedEvents > 0
+                    && (current.events.isEmpty() ? afterSequence < latest : afterSequence < first - 1);
             return new RoomEventHistory(current.events.stream()
                     .filter(event -> event.sequence() > afterSequence).toList(), first, latest,
-                    current.droppedEvents, current.droppedEvents > 0 && afterSequence < first - 1);
+                    current.droppedEvents, gap);
         }
     }
     public CompletionStage<Void> join(RoomId id, String playerId) { return dispatch(id, new Join(player(playerId))); }

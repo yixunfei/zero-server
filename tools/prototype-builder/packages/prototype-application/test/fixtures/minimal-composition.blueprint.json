@@ -1,0 +1,75 @@
+{
+  "schema": "zero.prototype.blueprint",
+  "schemaVersion": "1.0.0",
+  "catalogVersion": "2026.10.19",
+  "project": {
+    "id": "replay-demo",
+    "name": "Replayable composition fixture"
+  },
+  "requirements": {
+    "rawDescription": "A player submits a match request and receives one room assignment.",
+    "nodes": [
+      {
+        "id": "match.assignment",
+        "description": "Assign a player to exactly one room.",
+        "decision": "confirmed",
+        "ownerRef": "role.matchmaking",
+        "stateRefs": ["player.match-state"],
+        "constraintRefs": ["match.single-assignment"],
+        "acceptanceRefs": ["match.assignment.success"]
+      }
+    ],
+    "edges": [],
+    "acceptanceCases": [
+      {
+        "id": "match.assignment.success",
+        "requirementRef": "match.assignment",
+        "title": "Exactly one room is assigned",
+        "kind": "positive",
+        "steps": ["submit match request"],
+        "assertions": ["one room assignment exists"]
+      }
+    ],
+    "openQuestionRefs": []
+  },
+  "architecture": {
+    "regions": [],
+    "roles": [
+      {
+        "id": "role.matchmaking",
+        "kind": "role",
+        "name": "Matchmaking owner",
+        "scope": "role",
+        "refs": [],
+        "attributes": {},
+        "status": {
+          "decision": "confirmed",
+          "tool": "editable",
+          "implementation": "absent",
+          "verification": "generatable"
+        }
+      }
+    ],
+    "deployments": [],
+    "instanceGroups": [],
+    "endpoints": [],
+    "links": [],
+    "protocols": [],
+    "dataDomains": [],
+    "configSets": [],
+    "executionDomains": [],
+    "pools": [],
+    "tasks": [],
+    "integrations": [],
+    "environments": []
+  },
+  "selections": [],
+  "configuration": [],
+  "contracts": [],
+  "bindings": [],
+  "artifacts": [],
+  "repositories": [],
+  "decisions": [],
+  "openQuestions": [],
+  "extensions": {}
+}

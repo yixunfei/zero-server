@@ -9,12 +9,16 @@ import group.zn.zero.rpc.RpcMode;
 import group.zn.zero.rpc.RpcRequest;
 import group.zn.zero.rpc.observer.RpcTransportEventType;
 import group.zn.zero.rpc.observer.RpcTransportObserver;
+import group.zn.zero.rpc.security.RpcRequestAssertion;
+import group.zn.zero.security.SecurityContext;
+import group.zn.zero.security.SecurityMetadataAssertion;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -83,6 +87,99 @@ class KafkaRpcAdapterSafetyTest {
             assertEquals(0, calls.get());
             assertEquals(1, rejected.get());
         }
+    }
+
+    @Test
+    void onewayOnlyUsesExplicitSignedRouteAndNeverAcquiresReplyResources() {
+        var gateway = new SafetyGateway(false);
+        var now = Instant.now();
+        var secret = SecurityMetadataAssertion.digest(new byte[32]);
+        var signed = RpcRequestAssertion.sign(new RpcRequest("id", "", "service", "method", "trace",
+                        now.plusSeconds(10), RpcMode.ONEWAY, "request-topic", "request-group", "", null, new byte[0]),
+                new SecurityContext("source", now, now.plusSeconds(20), "kafka", "peer", "trusted", "trace", "id",
+                        java.util.Set.of("rpc.invoke"), Map.of()), secret);
+        var completion = new CompletableFuture<group.zn.zero.rpc.RpcResponse>();
+        var calls = new AtomicInteger();
+        try (var adapter = new KafkaRpcAdapter(settings(), gateway, RpcTransportObserver.noop(),
+                null, null, true)) {
+            adapter.securityMetadataVerifier(SecurityMetadataAssertion.verifier(secret));
+            adapter.register("service", "method", "request-topic", "request-group", request -> {
+                calls.incrementAndGet();
+                return completion;
+            });
+            var active = gateway.deliver("request-topic", signed);
+            assertFalse(active.toCompletableFuture().isDone());
+            completion.complete(null);
+            active.toCompletableFuture().join();
+            gateway.deliver("another-topic", signed).toCompletableFuture().join();
+            var tampered = new RpcRequest(signed.correlationId(), "", signed.serviceName(), signed.methodName(),
+                    signed.traceId(), signed.timeoutAt(), RpcMode.ONEWAY, signed.topic(), signed.group(), "",
+                    signed.securityMetadata(), new byte[] { 1 });
+            gateway.deliver("request-topic", tampered).toCompletableFuture().join();
+            var requestResponse = new RpcRequest(signed.correlationId(), "reply", signed.serviceName(),
+                    signed.methodName(), signed.traceId(), signed.timeoutAt(), RpcMode.REQUEST_RESPONSE,
+                    signed.topic(), signed.group(), "", signed.securityMetadata(), new byte[0]);
+            gateway.deliver("request-topic", requestResponse).toCompletableFuture().join();
+            assertThrows(group.zn.zero.core.error.ZeroException.class, () -> adapter.request(requestResponse));
+            assertThrows(group.zn.zero.core.error.ZeroException.class,
+                    () -> adapter.oneway(request("invalid", "service", "method")));
+            assertEquals(1, calls.get());
+            assertEquals(3, adapter.snapshot().requestRejectedCount());
+            assertEquals(0, gateway.replySubscriptions.get());
+            assertEquals(0, gateway.sends.get());
+            adapter.oneway(signed).toCompletableFuture().join();
+            assertEquals(1, gateway.sends.get());
+            adapter.register("service", "method", "request-topic", "request-group", request ->
+                    CompletableFuture.failedFuture(group.zn.zero.core.error.ZeroException.of(
+                            group.zn.zero.rpc.error.RpcErrorCode.CLOSED)));
+            assertThrows(java.util.concurrent.CompletionException.class,
+                    () -> gateway.deliver("request-topic", signed).toCompletableFuture().join());
+        }
+    }
+
+    @Test
+    void publicationBindsOneSignedRecordToIndependentConsumerGroups() {
+        var gateway = new SafetyGateway(false);
+        var now = Instant.now();
+        var secret = SecurityMetadataAssertion.digest(new byte[32]);
+        var context = new SecurityContext("source", now, now.plusSeconds(20), "kafka", "peer", "trusted",
+                "trace", "published-id", java.util.Set.of("publish"), Map.of());
+        var signed = RpcRequestAssertion.sign(new RpcRequest("published-id", "", "publisher", "out", "trace",
+                now.plusSeconds(10), RpcMode.ONEWAY, "published-topic", "published-port", "", null, new byte[0]),
+                context, secret);
+        var wrong = RpcRequestAssertion.sign(new RpcRequest("published-id", "", "publisher", "out", "trace",
+                now.plusSeconds(10), RpcMode.ONEWAY, "published-topic", "subscriber-second", "", null, new byte[0]),
+                context, secret);
+        var first = new CompletableFuture<group.zn.zero.rpc.RpcResponse>();
+        var second = new AtomicInteger();
+        try (var adapter = new KafkaRpcAdapter(settings(), gateway, RpcTransportObserver.noop(), null, null, true)) {
+            adapter.securityMetadataVerifier(SecurityMetadataAssertion.verifier(secret));
+            var firstRegistration = adapter.registerOnewayPublication("publisher", "out", "published-topic",
+                    "subscriber-first", "published-port", request -> first);
+            adapter.registerOnewayPublication("publisher", "out", "published-topic",
+                    "subscriber-second", "published-port", request -> {
+                        second.incrementAndGet();
+                        return CompletableFuture.completedFuture(null);
+                    });
+            assertThrows(group.zn.zero.core.error.ZeroException.class, () -> adapter.register("publisher", "out",
+                    "published-topic", "subscriber-second", request -> CompletableFuture.completedFuture(null)));
+            var blocked = gateway.deliverToGroup("published-topic", "subscriber-first", signed);
+            assertFalse(blocked.toCompletableFuture().isDone());
+            gateway.deliverToGroup("published-topic", "subscriber-second", wrong).toCompletableFuture().join();
+            assertEquals(0, second.get());
+            gateway.deliverToGroup("published-topic", "subscriber-second", signed).toCompletableFuture().join();
+            assertEquals(1, second.get());
+            first.complete(null);
+            blocked.toCompletableFuture().join();
+            firstRegistration.close();
+            firstRegistration.close();
+            assertEquals(List.of("published-topic#subscriber-first"), gateway.requestUnsubscribeRoutes());
+            gateway.deliverToGroup("published-topic", "subscriber-second", signed).toCompletableFuture().join();
+            assertEquals(2, second.get());
+            assertEquals(0, gateway.replySubscriptions.get());
+        }
+        assertEquals(List.of("published-topic#subscriber-first", "published-topic#subscriber-second"),
+                gateway.requestUnsubscribeRoutes());
     }
 
     @Test
@@ -242,9 +339,12 @@ class KafkaRpcAdapterSafetyTest {
 
         /** close 次数。 */
         private final AtomicInteger closeCount = new AtomicInteger();
+        private final AtomicInteger replySubscriptions = new AtomicInteger();
+        private final AtomicInteger sends = new AtomicInteger();
 
         /** 当前 request 消息监听器。 */
         private volatile KafkaRpcMessageListener requestListener;
+        private final Map<List<String>, KafkaRpcMessageListener> groupListeners = new ConcurrentHashMap<>();
 
         /**
          * 创建测试网关。
@@ -263,6 +363,7 @@ class KafkaRpcAdapterSafetyTest {
          */
         @Override
         public CompletionStage<Void> send(final KafkaRpcMessage message) {
+            sends.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
 
@@ -274,6 +375,7 @@ class KafkaRpcAdapterSafetyTest {
          */
         @Override
         public void subscribe(final String topic, final KafkaRpcMessageListener listener) {
+            replySubscriptions.incrementAndGet();
         }
 
         /**
@@ -289,6 +391,7 @@ class KafkaRpcAdapterSafetyTest {
                 final String group,
                 final KafkaRpcMessageListener listener) {
             requestListener = listener;
+            groupListeners.put(List.of(topic, group), listener);
         }
 
         /**
@@ -319,6 +422,7 @@ class KafkaRpcAdapterSafetyTest {
             if (failFirstRequestUnsubscribe && attempt == 1) {
                 throw new AssertionError(FAILURE_SECRET + "-unsubscribe");
             }
+            groupListeners.remove(List.of(topic, group), listener);
             requestListener = null;
         }
 
@@ -334,11 +438,20 @@ class KafkaRpcAdapterSafetyTest {
          * @param request RPC 请求；不可为空。
          */
         private void emitRequest(final RpcRequest request) {
+            deliver("request-topic", request);
+        }
+
+        private CompletionStage<Void> deliver(final String topic, final RpcRequest request) {
+            return deliverTo(requestListener, topic, request);
+        }
+
+        private CompletionStage<Void> deliverToGroup(final String topic, final String group, final RpcRequest request) {
+            return deliverTo(groupListeners.get(List.of(topic, group)), topic, request);
+        }
+
+        private CompletionStage<Void> deliverTo(final KafkaRpcMessageListener listener, final String topic, final RpcRequest request) {
             KafkaRpcEnvelopeCodec codec = new KafkaRpcEnvelopeCodec();
-            requestListener.onMessage(new KafkaRpcMessage(
-                    "request-topic",
-                    request.correlationId(),
-                    codec.encodeRequest(request)));
+            return listener.onMessageAsync(new KafkaRpcMessage(topic, request.correlationId(), codec.encodeRequest(request)));
         }
 
         /**

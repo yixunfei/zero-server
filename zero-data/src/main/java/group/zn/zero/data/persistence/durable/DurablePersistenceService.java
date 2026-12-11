@@ -49,6 +49,8 @@ public final class DurablePersistenceService implements AutoCloseable {
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     /** 关闭未来，建立后停止新准入。 */
     private CompletableFuture<Void> closing;
+    /** 区分执行器拒绝与已执行的日志关闭失败，只有前者可以重新投递。 */
+    private volatile boolean journalCloseStarted;
 
     /** 创建服务；已有日志意图由 flushNow 重放，隔离记录保持隔离；线程安全。
      * @param journal 独占日志，服务负责关闭。 @param targets 不可变目标映射。
@@ -128,12 +130,16 @@ public final class DurablePersistenceService implements AutoCloseable {
     }
 
     /** 停止准入，等待已接受的捕获/刷盘，然后释放日志锁；待落库意图由下次启动恢复。
+     * 执行器拒绝投递时保持封准入，可在执行器恢复后再次调用。
      * @return 关闭完成信号；线程安全且幂等，调用者不得在 Actor/IO worker 上同步等待。 */
     public CompletionStage<Void> closeAsync() {
         synchronized (admission) {
-            if (closing == null) {
+            if (closing == null || closing.isCompletedExceptionally() && !journalCloseStarted) {
                 closing = CompletableFuture.allOf(accepted.toArray(CompletableFuture[]::new))
-                        .handle((ignored, failure) -> null).thenRunAsync(journal::close, io);
+                        .handle((ignored, failure) -> null).thenRunAsync(() -> {
+                            journalCloseStarted = true;
+                            journal.close();
+                        }, io);
             }
             return closing.copy();
         }

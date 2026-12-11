@@ -30,7 +30,10 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
     /**
      * 服务实例注册表，第一层为服务名，第二层为分组与实例标识组合键。
      */
-    private final ConcurrentMap<String, ConcurrentMap<String, ServiceInstance>> services = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ConcurrentMap<InstanceKey, ServiceInstance>> services = new ConcurrentHashMap<>();
+
+    /** 分组与实例 ID 是独立字段，标识符中的任意合法字符不能改变键的边界。 */
+    private record InstanceKey(String groupName, String instanceId) { }
 
     /**
      * 全局服务事件监听器。
@@ -105,9 +108,14 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
     public void register(final ServiceInstance instance) {
         ensureAvailable();
         ServiceInstance current = Objects.requireNonNull(instance, "instance");
-        services.computeIfAbsent(current.serviceName(), ignored -> new ConcurrentHashMap<>())
-                .put(instanceKey(current.groupName(), current.instanceId()), current);
-        notifySnapshot(ServiceEventType.REGISTERED, current.serviceName(), current.groupName(), List.of(current.clusterName()));
+        ServiceInstance previous;
+        synchronized (services) {
+            previous = services.computeIfAbsent(current.serviceName(), ignored -> new ConcurrentHashMap<>())
+                    .put(new InstanceKey(current.groupName(), current.instanceId()), current);
+        }
+        List<String> affected = previous == null || previous.clusterName().equals(current.clusterName())
+                ? List.of(current.clusterName()) : List.of(previous.clusterName(), current.clusterName());
+        notifySnapshot(ServiceEventType.REGISTERED, current.serviceName(), current.groupName(), affected);
     }
 
     /**
@@ -133,13 +141,17 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
         ensureAvailable();
         String checkedServiceName = Objects.requireNonNull(serviceName, "serviceName");
         String checkedGroupName = Objects.requireNonNull(groupName, "groupName");
-        ConcurrentMap<String, ServiceInstance> instances = services.get(checkedServiceName);
-        if (instances == null) {
-            throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "service not found: " + serviceName, null);
-        }
-        ServiceInstance removed = instances.remove(instanceKey(checkedGroupName, Objects.requireNonNull(instanceId, "instanceId")));
-        if (removed == null) {
-            throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "instance not found: " + instanceId, null);
+        ServiceInstance removed;
+        synchronized (services) {
+            var instances = services.get(checkedServiceName);
+            if (instances == null) {
+                throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "service not found: " + serviceName, null);
+            }
+            removed = instances.remove(new InstanceKey(checkedGroupName, Objects.requireNonNull(instanceId, "instanceId")));
+            if (removed == null) {
+                throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "instance not found: " + instanceId, null);
+            }
+            if (instances.isEmpty()) services.remove(checkedServiceName);
         }
         notifySnapshot(ServiceEventType.UNREGISTERED, checkedServiceName, checkedGroupName, List.of(removed.clusterName()));
     }
@@ -173,12 +185,12 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
         ensureAvailable();
         String checkedServiceName = Objects.requireNonNull(serviceName, "serviceName");
         String checkedGroupName = Objects.requireNonNull(groupName, "groupName");
-        ConcurrentMap<String, ServiceInstance> instances = services.get(checkedServiceName);
+        var instances = services.get(checkedServiceName);
         if (instances == null) {
             throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "service not found: " + serviceName, null);
         }
         ServiceInstance updated = instances.computeIfPresent(
-                instanceKey(checkedGroupName, Objects.requireNonNull(instanceId, "instanceId")),
+                new InstanceKey(checkedGroupName, Objects.requireNonNull(instanceId, "instanceId")),
                 (ignored, instance) -> instance.withHealthy(healthy));
         if (updated == null) {
             throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND, "instance not found: " + instanceId, null);
@@ -265,7 +277,7 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
     }
 
     private List<ServiceInstance> lookupInternal(final ServiceQuery query) {
-        ConcurrentMap<String, ServiceInstance> instances = services.get(query.serviceName());
+        var instances = services.get(query.serviceName());
         if (instances == null) {
             return List.of();
         }
@@ -311,10 +323,6 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
                     ex));
             }
         }
-    }
-
-    private String instanceKey(final String groupName, final String instanceId) {
-        return groupName + '\u0000' + instanceId;
     }
 
     /**

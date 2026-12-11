@@ -20,7 +20,7 @@ import java.util.concurrent.CompletionStage;
  *
  * @author zn
  */
-public final class NettyConnection implements IConnection {
+public final class NettyConnection implements IConnection, group.zn.zero.net.ConnectionInitialization {
 
     /**
      * 连接标识。
@@ -55,9 +55,16 @@ public final class NettyConnection implements IConnection {
     NettyConnection(final String connectionId, final Channel channel,
             final group.zn.zero.protocol.codec.ProtocolFrameCodec codec,
             final group.zn.zero.net.ServerOptions options, final OutboundBudget budget) {
+        this(connectionId, channel, codec, options, new NettyOutboundPolicy(java.time.Duration.ofSeconds(10), budget));
+    }
+
+    /** 借用所属服务的写期限与额度；连接不取得policy所有权。 */
+    NettyConnection(final String connectionId, final Channel channel,
+            final group.zn.zero.protocol.codec.ProtocolFrameCodec codec,
+            final group.zn.zero.net.ServerOptions options, final NettyOutboundPolicy policy) {
         this.connectionId = Objects.requireNonNull(connectionId, "connectionId");
         this.channel = Objects.requireNonNull(channel, "channel");
-        this.outbound = new NettyOutbound(channel, codec, options, budget);
+        this.outbound = new NettyOutbound(channel, codec, options, policy);
     }
 
     /**
@@ -137,8 +144,20 @@ public final class NettyConnection implements IConnection {
         return outbound.send(Objects.requireNonNull(frames, "frames"));
     }
 
+    /** provider响应保持原请求期限；实际写责任仍由outbound持有。 */
+    CompletionStage<Void> sendFrames(final java.util.List<ProtocolFrame> frames,
+            final group.zn.zero.net.RequestDeadline deadline) {
+        return outbound.send(Objects.requireNonNull(frames, "frames"), deadline);
+    }
+
     /** @return 待写资源预算占用；线程安全，包含事件循环待提交任务。 */
     public long pendingOutboundBytes() { return outbound.pendingBytes(); }
+
+    /** {@inheritDoc} */
+    @Override public boolean completeInitialization() { return NettyAcceptedChannel.completeInitialization(channel); }
+
+    /** 受管 handler 排队之后必须重查；未受管的既有连接不强制新初始化协议。 */
+    boolean initializationAllowed() { return NettyAcceptedChannel.initializationAllowed(channel); }
 
     /**
      * 关闭连接。
@@ -147,6 +166,7 @@ public final class NettyConnection implements IConnection {
      */
     @Override
     public CompletionStage<Void> close() {
+        NettyAcceptedChannel.closing(channel);
         CompletableFuture<Void> result = new CompletableFuture<>();
         ChannelFuture future = channel.close();
         future.addListener(done -> {
