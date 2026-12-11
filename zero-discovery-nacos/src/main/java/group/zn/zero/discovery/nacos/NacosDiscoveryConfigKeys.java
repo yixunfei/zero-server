@@ -10,6 +10,12 @@ package group.zn.zero.discovery.nacos;
  */
 public final class NacosDiscoveryConfigKeys {
 
+    /** Shared subscription/local notification ownership budget, 1..65536, default 1024. */
+    public static final String NOTIFICATION_CAPACITY = "zero.discovery.nacos.notification-capacity";
+
+    /** Environment injection for the same bounded notification budget. */
+    public static final String ENV_NOTIFICATION_CAPACITY = "ZERO_NACOS_NOTIFICATION_CAPACITY";
+
     /**
      * 服务发现模式配置键。
      */

@@ -1,5 +1,7 @@
 # 可运行示例
 
+> 此目录提供框架接入与业务场景示例。按模块选用能力可查[接入索引](module-access/README.md)；从游戏需求生成独立服务端请参阅[原型生成说明](../docs/prototype/README.md)。
+
 新增 [七类模块接入与常见场景](module-recipes/README.md)：基础运行时、事件/Actor、发现、正式 NPC、所有权、GM/REST、生产配置诊断，均含 main、中文注释和回归测试。
 
 新增[显式脚手架 catalog 最小示例](scaffold-catalog/README.md)：无需第三方依赖即可生成、装配并测试自定义 Provider。
@@ -21,6 +23,7 @@
 | 房间 | [创建、就绪、重连、结算](room-game/README.md) | `mvn -q -f examples/room-game/pom.xml test exec:java` |
 | AOI / 状态同步 | [可见性与 snapshot/delta](aoi-state-sync/README.zh-CN.md) | `mvn -q -f examples/aoi-state-sync/pom.xml test exec:java` |
 | 帧同步 | [输入、帧序与快照](frame-sync/README.md) | `mvn -q -f examples/frame-sync/pom.xml test exec:java` |
+| NPC 调度示例 | [独立 tick 场景](npc-tick/README.zh-CN.md) | `mvn -B -ntp -f examples/npc-tick/pom.xml test exec:java` |
 | NPC | [正式模块的生命周期与有界 tick 应用](module-recipes/npc/README.md) | `mvn -q -f examples/module-recipes/npc/pom.xml test exec:java` |
 | 排行榜 / 赛季 | [排名和幂等结算](ranking-season/README.md) | `mvn -q -f examples/ranking-season/pom.xml test exec:java` |
 | 世界 / 分片 | [本地迁移](world-shard/README.md) | `mvn -q -f examples/world-shard/pom.xml test exec:java` |

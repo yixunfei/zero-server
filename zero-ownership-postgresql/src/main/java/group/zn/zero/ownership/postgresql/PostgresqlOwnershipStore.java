@@ -1,6 +1,7 @@
 package group.zn.zero.ownership.postgresql;
 
 import group.zn.zero.ownership.OwnershipException;
+import group.zn.zero.ownership.OwnershipErrorCode;
 import group.zn.zero.ownership.OwnershipLease;
 import group.zn.zero.ownership.OwnershipResource;
 import group.zn.zero.ownership.OwnershipStore;
@@ -57,7 +58,7 @@ public final class PostgresqlOwnershipStore implements OwnershipStore {
                     statement.setLong(7, lease.epoch());
                     try (ResultSet result = statement.executeQuery()) {
                         if (!result.next()) {
-                            throw new OwnershipException("stale or expired ownership lease");
+                            throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "stale or expired ownership lease");
                         }
                         OwnershipLease renewed = PostgresqlOwnershipSupport.lease(result, lease.resource());
                         connection.commit();
@@ -142,12 +143,12 @@ public final class PostgresqlOwnershipStore implements OwnershipStore {
                     PostgresqlOwnershipSupport.bindResource(statement, lease.resource(), 1);
                     try (ResultSet result = statement.executeQuery()) {
                         if (!result.next()) {
-                            throw new OwnershipException("resource is not currently owned");
+                            throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "resource is not currently owned");
                         }
                         OwnershipLease current = PostgresqlOwnershipSupport.lease(result, lease.resource());
                         if (!sameLease(current, lease)
                                 || !current.validAt(PostgresqlOwnershipSupport.databaseNow(connection))) {
-                            throw new OwnershipException("stale owner epoch or process incarnation");
+                            throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "stale owner epoch or process incarnation");
                         }
                     }
                 }

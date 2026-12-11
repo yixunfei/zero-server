@@ -46,11 +46,18 @@ class CacheOperationLifecycleTest {
                 CacheLoader.sync(key -> Optional.of("second"))).toCompletableFuture().join());
     }
 
-    /** 取消和 Error 均回收加载许可。 */
-    @Test void localLoadFailureAndCancellationReleaseCapacity() {
+    /** 取消只结束等待，实际失败或同步抛出后才能复用许可。 */
+    @Test void localLoadFailureReleasesCapacityAfterCancellation() {
         var policy = new CachePolicy(Duration.ofMinutes(1), Duration.ofSeconds(1), Duration.ZERO, 10, 1, false);
         var cache = new InMemoryCacheService<String, String>(policy);
-        assertTrue(cache.getOrLoad("cancel", key -> new CompletableFuture<>()).toCompletableFuture().cancel(false));
+        var source = new CompletableFuture<Optional<String>>();
+        assertTrue(cache.getOrLoad("cancel", key -> source).toCompletableFuture().cancel(false));
+        var rejection = assertThrows(ZeroException.class,
+                () -> cache.getOrLoad("blocked", CacheLoader.sync(key -> Optional.of("new"))));
+        assertEquals(CacheErrorCode.BACKPRESSURE_REJECTED, rejection.errorCode());
+        assertFalse(source.isDone());
+        source.completeExceptionally(new IllegalStateException("loader failed"));
+        assertTrue(cache.get("cancel").toCompletableFuture().join().isEmpty());
         var failed = cache.getOrLoad("failure", key -> { throw new AssertionError("capture failed"); });
         assertThrows(java.util.concurrent.CompletionException.class, () -> failed.toCompletableFuture().join());
         assertEquals(Optional.of("value"), cache.getOrLoad("success",

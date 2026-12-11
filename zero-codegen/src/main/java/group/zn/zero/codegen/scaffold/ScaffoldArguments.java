@@ -13,7 +13,8 @@ final class ScaffoldArguments {
             "--plan", "--diff", "--apply", "--abort", "--rollback", "--migrate");
     private static final Set<String> VALUES = Set.of("--projectname", "--packagename", "--outputdir",
             "--zeroversion", "--template", "--components", "--fromkeywords", "--templateroot",
-            "--recommend", "--describetemplate", "--catalog");
+            "--recommend", "--describetemplate", "--catalog", "--transport", "--protocol", "--login",
+            "--governance", "--gm", "--hotupdate", "--configuration", "--observability", "--architecture");
     private static final Map<String, String> ALIASES = Map.of(
             "-h", "--help", "--list-templates", "--listtemplates",
             "--from-keywords", "--fromkeywords", "--recommendtemplate", "--recommend",

@@ -175,6 +175,7 @@ class OutboundCompletionTest {
             EventLoop loop = (EventLoop) Proxy.newProxyInstance(EventLoop.class.getClassLoader(),
                     new Class<?>[]{EventLoop.class}, (proxy, method, arguments) -> {
                         if (method.getName().equals("inEventLoop")) return !outside;
+                        if (method.getName().equals("schedule")) return method.invoke(embedded.eventLoop(), arguments);
                         if (method.getName().equals("execute")) {
                             if (reject) throw new RejectedExecutionException("test rejection");
                             queued = (Runnable) arguments[0];

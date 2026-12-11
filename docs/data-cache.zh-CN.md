@@ -39,6 +39,8 @@ Redis cache store 支持显式有界 IO executor；Envelope repository 现强制
 
 分层缓存的已接受写入保持物理完成顺序，调用方取消或读超时不提前解除写入屏障。每键最多 1024、实例最多 4096 个未结算写入，超限以 `BACKPRESSURE_REJECTED` 拒绝；内存 loader 落实现有 maxConcurrentLoads。写回观察 Future 取消不阻止内部重试状态归还。
 
+内存缓存和单飞协调器的 `loadTimeout` 限制调用方等待。实际 loader 仍占 `maxConcurrentLoads`，直到所返回阶段完成。等待超时或取消后，迟到值不用于新回填，满额的其他键收到 `BACKPRESSURE_REJECTED`。loader 应返回实际完成阶段并配置自己的外部 I/O 期限。见[本轮迁移](migrations/20261105-demand-driven-architecture.zh-CN.md)。
+
 Redis 未版本化值以 cacheVersion 条件覆盖；正实体版本继续按 entityVersion fencing，原存储格式不变。PostgreSQL ownership release 保留 epoch 历史，并发相同提交在取得行锁后重新查幂等收据。内存 fenced state 只允许组合 InMemoryOwnershipStore，验证和写入在同一原子临界区完成；远程场景使用对应事务存储。完整行为收紧和验证见[迁移说明](migrations/20261003-concurrency-async-performance.zh-CN.md)。
 
 ## 2026-09-28 报告核实补充
@@ -234,7 +236,7 @@ Redis 数据与缓存 key 的 namespace/collection/cacheName 不得包含 `{`、
 - `zero-data-mongo`、`zero-data-redis` 和 `zero-data-postgresql` 当前均通过 `AbstractRepositoryAdapter` 暴露可切换的仓库边界，并可注册基于 zcode envelope 的最小 Repository。
 - `zero-data-mongo` 当前提供 `MongoDataDocument`、`MongoDataEnvelopeStore`、`MongoDriverEnvelopeStore`、`MongoDriverSettings` 和 `MongoDataHealthCheck`，以 document 形态保存 `_id`、版本、schema、codec、更新时间和 zcode payload；driver-backed store 使用 namespaced 物理 collection 与版本条件 replace，避免跨 namespace 覆盖和并发丢更新；连接串和数据库名称可由系统属性或 `ZERO_MONGO_URI` / `ZERO_MONGO_DATABASE` 环境变量注入。
 - `zero-cache` 当前提供 `CacheEntry`、`CacheLoader`、`CachePolicy`、`CacheStore`、`CacheStoreEntry`、`CacheKeyCodec`、`CacheKeyCodecs`、`CacheValueCodec`、`CacheHealthSnapshot`、`CacheLoadCoordinator`、`LayeredCacheService`、`CacheStatistics` 和 `InMemoryCacheService`；`LayeredCacheService` 承载 L1 + L2 + loader 的 cache-aside 编排。
-- `zero-data-redis` 当前提供 `RedisDataKeyStrategy` 和 `DefaultRedisDataKeyStrategy`，用于内部生成对象快照、bucket 索引和追加日志 key；`RedisDataEnvelopeStore` 会维护 snapshot、bucket index、PUT/DELETE journal，`RedisDriverEnvelopeStore` 可通过 Jedis 写入真实 Redis，并用 Lua 脚本一次完成版本 CAS、snapshot、index 和 Redis journal。`LocalDiskDataJournal` 使用 zcode entry 追加本地 zlog，仅在 Redis 成功写入后记录镜像，不是提交前 WAL，失败不宣称双介质原子提交。
+- `zero-data-redis` 提供对象快照、桶索引和追加日志的 key 策略。standalone Redis 7+ 的 `RedisDriverEnvelopeStore` 在一次 Lua 脚本中先检查类型、权限和版本，再维护集合目录、快照、桶索引与 Redis journal。`LocalDiskDataJournal` 在 Redis 确认后追加本地镜像，两个介质的失败恢复分别处理。 [Redis 数据域迁移说明](migrations/20261024-generic-redis-data-domain.zh-CN.md)
 - `zero-data-redis` 当前还提供 `RedisCacheKeyStrategy`、`DefaultRedisCacheKeyStrategy`、`RedisCacheEnvelope`、`RedisCacheEnvelopeCodec`、`RedisCacheStore`、`RedisCacheHealthCheck` 和 `RedisDistributedCacheService`，使用独立 `zero:cache` / `zero:cachever` / `zero:cacheidx` key namespace 承载 Redis L2 缓存，避免与 snapshot / bucket index / journal key 混用，并可显式探测缓存后端健康状态。
 - `zero-data-postgresql` 当前提供 `PostgresqlDataRow`、`PostgresqlDataEnvelopeStore`、`PostgresqlDriverEnvelopeStore`、`PostgresqlDriverSettings` 和 `PostgresqlDataHealthCheck`，以通用对象表行形态保存 namespace、collection、id、版本、schema、codec、更新时间和 zcode payload；driver-backed store 使用版本条件 update 承载乐观锁，连接 URL、用户名和密码必须由系统属性或环境变量注入。
 - 当前实现已具备 MongoDB / Redis / PostgreSQL 真实驱动外部集成测试入口；默认单元测试仍不强制依赖外部服务。

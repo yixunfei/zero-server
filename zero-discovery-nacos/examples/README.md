@@ -31,6 +31,6 @@ mvn -B -ntp -pl zero-discovery-nacos -am "-Dtest=NacosDiscoveryModuleDemoTest" "
 
 该测试验证配置与对象构造，不连接 Nacos；真实注册查询可用 multi-server-player 的外部探针。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-discovery-nacos.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-discovery-nacos.md)。

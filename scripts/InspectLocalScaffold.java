@@ -239,7 +239,9 @@ public final class InspectLocalScaffold {
         }
         checkBoundaryBoolean(report, booleans, "prototype", true);
         checkBoundaryBoolean(report, booleans, "connectsExternalMiddleware", false);
-        checkBoundaryBoolean(report, booleans, "opensNetworkPorts", false);
+        boolean hasListener = Files.isDirectory(projectDir.resolve("src/main/java"))
+                && text.contains("\"net\"") && "local".equals(template);
+        checkBoundaryBoolean(report, booleans, "opensNetworkPorts", hasListener);
         requireContains(report, "manifest-components", text, "\"zero-runtime-bootstrap\"", manifest);
         requireContains(report, "manifest-business-guide", text, "\"BUSINESS_GUIDE.md\"", manifest);
         requireContains(report, "manifest-documents", text, "\"COMPONENTS.md\"", manifest);

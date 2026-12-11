@@ -11,6 +11,16 @@ import java.util.Optional;
  * @author zn
  */
 public interface RankingService {
+    /** @return 本服务实例的不可变epoch；调用方在提交前保存，重启后变化。 */
+    String epoch();
+    /**
+     * 查询原次提交；只读、线程安全，不执行或重试评分，不触发事件/指标回调。
+     * @param query 原次epoch、赛季/评分序号和请求键。
+     * @return 原始已提交条目、当前时点未记录、退役或旧epoch未知。
+     * @throws IllegalArgumentException 非法标识/序号。
+     * @throws group.zn.zero.core.error.ZeroException 当前赛季或评分收据序号不匹配。
+     */
+    RankingSubmissionStatus querySubmission(RankingSubmissionQuery query);
     /** 合并已开放赛季的评分，线程安全；提交后通知失败不回滚评分。
      * @param rankingId 榜单。 @param seasonId 赛季。 @param uid 玩家。
      * @param score 分数。 @param tieBreakValue 同分排序值。 @param mode 合并规则。
@@ -20,7 +30,7 @@ public interface RankingService {
      * @throws IllegalArgumentException 序号非正或请求键为空白。 */
     RankingEntry submitScore(String rankingId, String seasonId, String uid, long score,
                              long tieBreakValue, ScoreMergeMode mode, long sequence, String idempotencyKey);
-    /** @param rankingId 榜单。 @param seasonId 赛季。 @param limit 1..100。
+    /** @param rankingId 榜单。 @param seasonId 赛季。 @param limit 1..配置的maxQueryEntries，默认100。
      * @return 不可变有序 Top，可为空；只读、线程安全。
      * @throws group.zn.zero.core.error.ZeroException 查询上限非法。 */
     List<RankingEntry> queryTop(String rankingId, String seasonId, int limit);

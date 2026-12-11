@@ -4,6 +4,8 @@
 
 本能力面向单进程原型和本地开发，提供 UTF-8 CSV 游戏配置表的 typed 加载、完整校验、不可变快照、运行期单表原子替换、失败保旧和审计日志。首轮实现位于 `zero-hot-update/config`，由 `zero-server-starter` 显式 opt-in 组合，不新增 Maven 模块，也不改变现有依赖方向。
 
+2026-10-24 已新增独立的 [CSV 配置生成 profile](csv-config-generation.zh-CN.md)：生成 record 和全部引用校验后的启动集合，修改后重启生效。本页继续说明手写接入和运行期单表热重载，二者不共享在线跨表发布承诺。
+
 ## 1. 数据流与发布语义
 
 ```text
@@ -37,12 +39,14 @@ single-table reload
 
 ## 2. CSV 契约
 
-- 编码固定为 UTF-8，允许文件开头存在 BOM。
+- 编码固定为严格 UTF-8，允许文件开头存在 BOM；坏字节使候选失败，已有服务保留旧快照。
 - 语法采用 RFC 4180，支持引号内逗号、CRLF 和引号内换行。
 - 第一行固定为表头，重复表头拒绝。
-- 每张表显式声明稳定表名、文件、key 列、必需列、key decoder、row decoder 和 validator。
+- 每张表显式声明稳定表名、文件、key 列、必需列、key decoder、row decoder、validator 和读取策略。
 - 缺少必需列、数据列数与表头不一致、空 key、重复 key、非法 CSV、decoder 失败或 validator 失败时整表拒绝。
-- 第一轮不提供反射注解映射、Excel/JSON/YAML、DTO codegen 或增量原地修改。
+- 手写热重载接口不提供反射注解映射、Excel/JSON/YAML 或增量原地修改。显式 schema → record 生成由上述独立启动 profile 提供。
+
+`ConfigTableDefinition.of(...)` 继续选择 `ConfigCsvReadPolicy.defaults()`（16 MiB、必需列模式）；直接规范构造器现为八参数，最后传入 `readPolicy`。`startupProfile()` 选择完整表头、4 MiB、10,000 行、32 列及 4096 字节单元格预算。公共 `ConfigSnapshotLoader.load(...)` 只在调用方受管 IO 中构建初始候选，不发布、不开 watcher。签名及严格解码迁移见 [0.x 说明](../migrations/20261024-config-csv-generation.zh-CN.md)。
 
 ## 3. 最小业务接入
 
@@ -156,3 +160,9 @@ focused tests 覆盖 BOM/RFC 4180、结构错误、重复 key、decoder/validato
 - 不实现远程上传、签名、RBAC、IP 白名单、审批流或完整配置后台。
 - 不冻结 1.0 稳定 API；本轮公共类型仍是 0.x 候选 API。
 - 不声明 production ready；生产使用仍需容量、长稳、文件发布原子性、部署权限和集群策略专项验证。
+
+## 配置运维组合（2026-10-25）
+
+新增 ops.config-local-v1 提供整套配置集合原子发布；既有 LocalConfigHotReloadService 仍只保证单表语义。业务跨表操作必须捕获同一 ConfigView。
+
+详见 docs/guides/config-operations-generation.zh-CN.md 与 tasks/archive/20261025-config-live-operations/VERIFY.md。

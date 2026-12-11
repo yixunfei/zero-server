@@ -42,6 +42,23 @@ public final class GeneratedProtocolDefinitions {
     }
 
     /**
+     * 按协议号返回协议定义，供 JSON 等 payload codec 使用。
+     *
+     * @param protocolId 协议号。
+     * @return 协议定义；不可为空。
+     * @throws ZeroException 协议号未注册。
+     */
+    public static ProtocolDefinition require(final int protocolId) {
+        for (ProtocolDefinition definition : definitions()) {
+            if (definition.id() == protocolId) {
+                return definition;
+            }
+        }
+        throw ZeroException.of(ProtocolErrorCode.PROTOCOL_NOT_FOUND,
+                "unknown generated protocol: " + protocolId, null);
+    }
+
+    /**
      * 注册全部生成协议定义。
      *
      * @param registry 协议注册表；不可为空。

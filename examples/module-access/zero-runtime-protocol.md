@@ -21,6 +21,10 @@
 从 [ZeroServerFullLocalDemoStart.java](../../zero-server-starter/src/main/java/group/zn/zero/starter/ZeroServerFullLocalDemoStart.java) 的 **registerDemoComponents；provider 选择见同模块 LocalRuntimeProviders.defaults** 开始。保留完整示例或测试中的 imports、依赖和资源关闭逻辑。
 上述单模块坐标用于选择能力；复制整个场景时请同时参考它的 POM，按实际组合声明其他模块。
 
+ProtocolRuntime.module 提供 PROTOCOL_REGISTRY。收发两端启动时先注册一致的协议号、版本与 codec，再允许业务处理帧。
+
+实现入口见 [ProtocolRuntime.java](../../zero-runtime-protocol/src/main/java/group/zn/zero/runtime/protocol/ProtocolRuntime.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。独立 examples 首次运行前先执行 `mvn -B -ntp -DskipTests install` 安装当前框架依赖。
@@ -30,7 +34,5 @@ mvn -B -ntp -pl zero-server-starter -am "-Dtest=ZeroServerApplicationTest#fullLo
 ```
 
 通过 Starter 组合根安装 provider。完整示例依赖 Starter；单个 runtime 坐标不包含完整组合根。
-
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
 
 相关入口：[根示例索引](../README.md)、[模块图](../../docs/module-map.md)。

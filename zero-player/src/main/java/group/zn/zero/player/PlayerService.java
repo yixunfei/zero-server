@@ -12,7 +12,7 @@ import java.util.concurrent.CompletionStage;
  *
  * @author zn
  */
-public interface PlayerService {
+public interface  PlayerService {
 
     /**
      * 登录并绑定账号到玩家 ID。

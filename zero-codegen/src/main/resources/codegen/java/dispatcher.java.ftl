@@ -22,6 +22,14 @@ public final class GeneratedProtocolDispatcher {
     /** 类型化异步处理器；启动时注册后安全发布。 */
     private final Map<Integer, java.util.function.Function<ZeroReader,
             java.util.concurrent.CompletionStage<Object>>> asyncHandlers = new HashMap<>();
+<#if hasJsonHandlers>
+    /** JSON payload 同步处理器；仅为声明 json-gson 的协议注册。 */
+    private final Map<Integer, JsonHandler> jsonHandlers = new HashMap<>();
+
+    /** JSON payload 异步处理器；仅为声明 json-gson 的协议注册。 */
+    private final Map<Integer, java.util.function.Function<byte[],
+            java.util.concurrent.CompletionStage<Object>>> asyncJsonHandlers = new HashMap<>();
+</#if>
 <#list registrations as registration>
 
     /**
@@ -42,6 +50,14 @@ public final class GeneratedProtocolDispatcher {
             return Objects.requireNonNull(bo.${handler.methodName}(${handler.arguments}), "business stage")
                     .thenApply(value -> (Object) value);
         });
+<#if handler.jsonEnabled>
+        asyncJsonHandlers.put(ProtocolIds.${handler.protocolConstant}, payload -> {
+            ${handler.requestMessage} request = ${handler.jsonCodecName}.INSTANCE.decode(
+                    GeneratedProtocolDefinitions.require(ProtocolIds.${handler.protocolConstant}), payload);
+            return Objects.requireNonNull(bo.${handler.methodName}(${handler.arguments}), "business stage")
+                    .thenApply(value -> (Object) value);
+        });
+</#if>
 </#list>
     }
 <#list registration.handlers as handler>
@@ -56,6 +72,19 @@ public final class GeneratedProtocolDispatcher {
         return new group.zn.zero.protocol.AsyncProtocolEndpoint<>(ProtocolIds.${handler.protocolConstant},
                 ${handler.codecName}.INSTANCE, responseId, responseCodec, request -> bo.${handler.methodName}(${handler.arguments}));
     }
+<#if handler.jsonEnabled>
+
+    /** 创建与声明 json-gson 的请求定义相匹配的异步 JSON 帧端点。 */
+    public static <R> group.zn.zero.protocol.AsyncProtocolEndpoint<${handler.requestMessage}, ${handler.resultType}>
+            endpoint${registration.boName}${handler.methodName}Json(final ${registration.boName}.Async<R> bo,
+            final int responseId, final group.zn.zero.protocol.codec.ZeroPayloadCodec<${handler.resultType}> responseCodec) {
+        Objects.requireNonNull(bo, "bo");
+        var definition = GeneratedProtocolDefinitions.require(ProtocolIds.${handler.protocolConstant});
+        return new group.zn.zero.protocol.AsyncProtocolEndpoint<>(ProtocolIds.${handler.protocolConstant},
+                ${handler.jsonCodecName}.INSTANCE.asPayloadCodec(definition), responseId, responseCodec,
+                request -> bo.${handler.methodName}(${handler.arguments}));
+    }
+</#if>
 </#list>
 </#list>
 
@@ -71,6 +100,19 @@ public final class GeneratedProtocolDispatcher {
             return java.util.concurrent.CompletableFuture.failedFuture(failure);
         }
     }
+<#if hasJsonHandlers>
+
+    /** 分发 JSON payload 并等待真实异步业务完成。 */
+    public java.util.concurrent.CompletionStage<Object> dispatchJsonAsync(final int protocolId, final byte[] payload) {
+        try {
+            var handler = asyncJsonHandlers.get(protocolId);
+            if (handler == null) throw ZeroException.of(ProtocolErrorCode.PROTOCOL_NOT_FOUND);
+            return handler.apply(Objects.requireNonNull(payload, "payload"));
+        } catch (RuntimeException failure) {
+            return java.util.concurrent.CompletableFuture.failedFuture(failure);
+        }
+    }
+</#if>
 <#list registrations as registration>
 
     /**
@@ -87,6 +129,13 @@ public final class GeneratedProtocolDispatcher {
             requireFullyRead(payload);
             ${registration.fieldName}.${handler.methodName}(${handler.arguments});
         });
+<#if handler.jsonEnabled>
+        jsonHandlers.put(ProtocolIds.${handler.protocolConstant}, payload -> {
+            ${handler.requestMessage} request = ${handler.jsonCodecName}.INSTANCE.decode(
+                    GeneratedProtocolDefinitions.require(ProtocolIds.${handler.protocolConstant}), payload);
+            ${registration.fieldName}.${handler.methodName}(${handler.arguments});
+        });
+</#if>
 </#list>
     }
 </#list>
@@ -110,6 +159,22 @@ public final class GeneratedProtocolDispatcher {
         handler.handle(ZeroReader.readOnly(payload));
         return true;
     }
+<#if hasJsonHandlers>
+
+    /** 分发 JSON payload。
+     * @param protocolId 协议号。 @param payload UTF-8 JSON payload。
+     * @return true 表示找到并执行处理器；false 表示没有匹配 JSON 协议。
+     */
+    public boolean dispatchJson(final int protocolId, final byte[] payload) {
+        Objects.requireNonNull(payload, "payload");
+        JsonHandler handler = jsonHandlers.get(protocolId);
+        if (handler == null) {
+            return false;
+        }
+        handler.handle(payload);
+        return true;
+    }
+</#if>
 
     /**
      * 直接分发不可变帧；业务仍接收既有 DTO/参数，内容自持有且无需释放。
@@ -149,4 +214,14 @@ public final class GeneratedProtocolDispatcher {
          */
         void handle(ZeroReader payload);
     }
+<#if hasJsonHandlers>
+
+    /** JSON payload handler。 */
+    @FunctionalInterface
+    private interface JsonHandler {
+
+        /** @param payload UTF-8 JSON payload；不可为空。 */
+        void handle(byte[] payload);
+    }
+</#if>
 }

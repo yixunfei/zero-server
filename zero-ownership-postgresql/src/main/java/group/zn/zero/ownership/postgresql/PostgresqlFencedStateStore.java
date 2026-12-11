@@ -3,9 +3,12 @@ package group.zn.zero.ownership.postgresql;
 import group.zn.zero.ownership.CommitResult;
 import group.zn.zero.ownership.FencedStateStore;
 import group.zn.zero.ownership.OwnershipException;
+import group.zn.zero.ownership.OwnershipErrorCode;
 import group.zn.zero.ownership.OwnershipLease;
 import group.zn.zero.ownership.OwnershipResource;
 import group.zn.zero.ownership.StateCommitRequest;
+import group.zn.zero.ownership.StateCommitKey;
+import group.zn.zero.ownership.StateCommitReceipt;
 import group.zn.zero.ownership.StateSnapshot;
 import group.zn.zero.ownership.StateVersion;
 import java.sql.Connection;
@@ -48,6 +51,25 @@ public final class PostgresqlFencedStateStore<T> implements FencedStateStore<T> 
         }
     }
 
+    /** 单次只读查询唯一收据，不锁租约、不重发写；未观察到和存储故障严格区分。 */
+    @Override
+    public Optional<StateCommitReceipt<T>> findReceipt(final StateCommitKey key) {
+        Objects.requireNonNull(key, "key");
+        String sql = "select expected_version, new_version, result_payload from " + database.requestTable()
+                + " where resource_type=? and resource_id=? and generation=? and request_id=?";
+        try (Connection connection = database.connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            PostgresqlOwnershipSupport.bindResource(statement, key.resource(), 1);
+            statement.setString(4, key.requestId());
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) return Optional.empty();
+                return Optional.of(new StateCommitReceipt<>(key, new StateVersion(result.getLong("expected_version")),
+                        new StateSnapshot<>(new StateVersion(result.getLong("new_version")), codec.decode(result.getBytes("result_payload")))));
+            }
+        } catch (SQLException failure) {
+            throw PostgresqlOwnershipSupport.failure("PostgreSQL receipt lookup failed", failure);
+        }
+    }
+
     /** 原子校验 lease、CAS 版本、写状态并保存请求结果。 */
     @Override
     public CommitResult<T> commit(final StateCommitRequest<T> request) {
@@ -66,11 +88,10 @@ public final class PostgresqlFencedStateStore<T> implements FencedStateStore<T> 
                 }
                 StateVersion actual = currentVersion(connection, request.resource());
                 if (!actual.equals(request.expectedVersion())) {
-                    throw new OwnershipException("state version conflict");
+                    throw new OwnershipException(OwnershipErrorCode.VERSION_CONFLICT, "state version conflict");
                 }
                 StateVersion next = actual.next();
-                writeState(connection, request.resource(), next, encoded);
-                insertRequest(connection, request, encoded, next);
+                writeStateAndReceipt(connection, request, next, encoded);
                 connection.commit();
                 return new CommitResult<>(true, false, next, request.payload());
             } catch (SQLException | RuntimeException failure) {
@@ -98,12 +119,12 @@ public final class PostgresqlFencedStateStore<T> implements FencedStateStore<T> 
             PostgresqlOwnershipSupport.bindResource(statement, lease.resource(), 1);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
-                    throw new OwnershipException("resource has no ownership lease");
+                    throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "resource has no ownership lease");
                 }
                 OwnershipLease current = PostgresqlOwnershipSupport.lease(result, lease.resource());
                 if (!sameLease(current, lease)
                         || !current.validAt(PostgresqlOwnershipSupport.databaseNow(connection))) {
-                    throw new OwnershipException("stale or expired ownership lease");
+                    throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "stale or expired ownership lease");
                 }
             }
         }
@@ -122,7 +143,7 @@ public final class PostgresqlFencedStateStore<T> implements FencedStateStore<T> 
                 }
                 if (result.getLong("expected_version") != request.expectedVersion().value()
                         || !Arrays.equals(result.getBytes("request_payload"), encoded)) {
-                    throw new OwnershipException("request id was reused with a different payload");
+                    throw new OwnershipException(OwnershipErrorCode.REQUEST_CONFLICT, "request id was reused with a different payload");
                 }
                 return new CommitResult<>(false, true, new StateVersion(result.getLong("new_version")),
                         codec.decode(result.getBytes("result_payload")));
@@ -141,31 +162,24 @@ public final class PostgresqlFencedStateStore<T> implements FencedStateStore<T> 
         }
     }
 
-    private void writeState(final Connection connection, final OwnershipResource resource,
+    private void writeStateAndReceipt(final Connection connection, final StateCommitRequest<T> request,
             final StateVersion next, final byte[] payload) throws SQLException {
-        String sql = "insert into " + database.stateTable() + " (resource_type, resource_id, generation, version, payload)"
-                + " values (?, ?, ?, ?, ?) on conflict (resource_type, resource_id, generation) do update set version=?, payload=?";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            PostgresqlOwnershipSupport.bindResource(statement, resource, 1);
-            statement.setLong(4, next.value());
-            statement.setBytes(5, payload);
-            statement.setLong(6, next.value());
-            statement.setBytes(7, payload);
-            statement.executeUpdate();
-        }
-    }
-
-    private void insertRequest(final Connection connection, final StateCommitRequest<T> request,
-            final byte[] payload, final StateVersion next) throws SQLException {
-        String sql = "insert into " + database.requestTable() + " (resource_type, resource_id, generation, request_id,"
-                + " expected_version, request_payload, new_version, result_payload) values (?, ?, ?, ?, ?, ?, ?, ?)";
+        // 租约锁和 CAS 已在本事务内校验；收据直接使用实际写入行，避免再次往返和传输载荷。
+        String sql = "with written as (insert into " + database.stateTable()
+                + " (resource_type, resource_id, generation, version, payload) values (?, ?, ?, ?, ?)"
+                + " on conflict (resource_type, resource_id, generation) do update"
+                + " set version=excluded.version, payload=excluded.payload"
+                + " returning resource_type, resource_id, generation, version, payload)"
+                + " insert into " + database.requestTable()
+                + " (resource_type, resource_id, generation, request_id, expected_version,"
+                + " request_payload, new_version, result_payload)"
+                + " select resource_type, resource_id, generation, ?, ?, payload, version, payload from written";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             PostgresqlOwnershipSupport.bindResource(statement, request.resource(), 1);
-            statement.setString(4, request.requestId());
-            statement.setLong(5, request.expectedVersion().value());
-            statement.setBytes(6, payload);
-            statement.setLong(7, next.value());
-            statement.setBytes(8, payload);
+            statement.setLong(4, next.value());
+            statement.setBytes(5, payload);
+            statement.setString(6, request.requestId());
+            statement.setLong(7, request.expectedVersion().value());
             statement.executeUpdate();
         }
     }

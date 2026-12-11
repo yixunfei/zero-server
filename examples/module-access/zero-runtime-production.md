@@ -22,6 +22,10 @@
 
 实际生产 Starter 配置诊断与脱敏失败，以及未安装外部 Adapter 的基础生命周期；不验证外部服务健康。
 
+在 ProductionAssembly 上显式 install 所需集成，先 diagnosis 或 diagnose 检查选择和配置，再 build。部署可达性仍须通过启动健康检查验证。
+
+实现入口见 [ProductionAssembly.java](../../zero-runtime-production/src/main/java/group/zn/zero/runtime/production/ProductionAssembly.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/production/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [ProductionOnboardingTest.java](../../zero-runtime-production/src/test/java/group/zn/zero/runtime/production/ProductionOnboardingTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

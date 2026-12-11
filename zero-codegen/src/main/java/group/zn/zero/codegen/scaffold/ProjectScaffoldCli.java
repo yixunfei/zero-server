@@ -78,7 +78,7 @@ public final class ProjectScaffoldCli {
                 ? catalog.require(options.template()) : selector.select(options.fromKeywords());
         ProjectScaffoldRequest request = new ProjectScaffoldRequest(options.projectName(), options.packageName(),
                 options.outputDirectory(), options.zeroVersion(), template, options.templateRoot(),
-                options.fromKeywords(), options.components(), options.force());
+                options.fromKeywords(), options.components(), options.force(), options.selections());
         ScaffoldUpgradeService upgrade = new ScaffoldUpgradeService(components);
         if (options.operation().equals("plan") || options.operation().equals("diff")) {
             ScaffoldUpgradeService.ScaffoldChangePlan plan = upgrade.plan(request);
@@ -152,6 +152,7 @@ public final class ProjectScaffoldCli {
         var selection = components.resolve(request.template().capabilityIds(), request.components());
         System.out.println("  runtimeProfile: " + (selection.external() ? "external-test" : "local"));
         System.out.println("  components: " + String.join(", ", selection.components()));
+        System.out.println("  wizardSelections: " + request.selections().ids());
         System.out.println("  runtimeCapabilities: " + selection.capabilities().size());
         System.out.println("Next:");
         System.out.println("  1. " + maven + " -q -f \"" + target.resolve("pom.xml") + "\" clean test");
@@ -238,6 +239,8 @@ public final class ProjectScaffoldCli {
         System.out.println("  --template <template>     Scaffold template. Default: local");
         System.out.println("  --components <ids>       Additional components, comma-separated: "
                 + String.join(",", ScaffoldComponents.supported()));
+        System.out.println("  --transport/--protocol/--login/--governance/--gm/--hotupdate");
+        System.out.println("  --configuration/--observability/--architecture  Typed wizard selections");
         System.out.println("  --catalog <file>          Explicit trusted catalog JSON (schemaVersion=1); no classpath scanning");
         System.out.println("  --listComponents          List IDs from the selected catalog");
         System.out.println("  --fromKeywords <words>    Select scaffold template from business keywords");
@@ -268,7 +271,8 @@ public final class ProjectScaffoldCli {
             Path templateRoot,
             List<String> components,
             boolean force,
-            String operation) {
+            String operation,
+            ScaffoldSelections selections) {
 
         private static Options parse(final Map<String, String> values) {
             String projectName = values.getOrDefault("--projectname", DEFAULT_PROJECT_NAME);
@@ -278,6 +282,20 @@ public final class ProjectScaffoldCli {
             if (!fromKeywords.isBlank() && values.containsKey("--template")) {
                 throw new IllegalArgumentException("--template and --fromKeywords cannot be used together");
             }
+            Map<String, String> selectionValues = new java.util.LinkedHashMap<>();
+            selectionValues.put("transport", values.get("--transport"));
+            selectionValues.put("protocol", values.get("--protocol"));
+            selectionValues.put("login", values.get("--login"));
+            selectionValues.put("governance", values.get("--governance"));
+            selectionValues.put("gm", values.get("--gm"));
+            selectionValues.put("hotUpdate", values.get("--hotupdate"));
+            selectionValues.put("configuration", values.get("--configuration"));
+            selectionValues.put("observability", values.get("--observability"));
+            selectionValues.put("architecture", values.get("--architecture"));
+            ScaffoldSelections selections = ScaffoldSelections.fromIds(selectionValues);
+            List<String> selectedComponents = new java.util.ArrayList<>(parseComponents(values.getOrDefault("--components", "")));
+            selections.runtimeComponents().stream().filter(component -> !selectedComponents.contains(component))
+                    .forEach(selectedComponents::add);
             return new Options(
                     projectName,
                     packageName,
@@ -286,9 +304,9 @@ public final class ProjectScaffoldCli {
                     values.getOrDefault("--template", "local"),
                     fromKeywords,
                     Path.of(values.getOrDefault("--templateroot", "templates")),
-                    parseComponents(values.getOrDefault("--components", "")),
+                    List.copyOf(selectedComponents),
                     values.containsKey("--force"),
-                    operation(values));
+                    operation(values), selections);
         }
 
         private static String operation(final Map<String, String> values) {

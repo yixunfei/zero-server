@@ -11,7 +11,8 @@ public enum RankingErrorCode implements ErrorCode {
     RANKING_QUERY_LIMIT_EXCEEDED("Query limit exceeded"),
     SEASON_TRANSITION_REJECTED("Season transition rejected"),
     RANKING_IDEMPOTENCY_CONFLICT("Idempotency key was reused with a different request"),
-    RANKING_IDEMPOTENCY_CAPACITY_EXCEEDED("Idempotency receipt capacity exceeded");
+    RANKING_IDEMPOTENCY_CAPACITY_EXCEEDED("Idempotency receipt capacity exceeded"),
+    RANKING_CAPACITY_EXCEEDED("Ranking board or entry capacity exceeded");
     private final String message;
     RankingErrorCode(String message) { this.message = message; }
     public ErrorCategory category() { return ErrorCategory.CLIENT_REQUEST; }

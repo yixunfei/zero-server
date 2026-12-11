@@ -31,6 +31,6 @@ mvn -B -ntp -Pexternal-tests -pl zero-ownership-postgresql -am "-Dit.test=Postgr
 
 需要 ZERO_EXTERNAL_POSTGRES_URL、ZERO_EXTERNAL_POSTGRES_USER 及 ZERO_EXTERNAL_POSTGRES_PASSWORD / ZERO_EXTERNAL_POSTGRES_PASSWORD_FILE 配置；缺配置会跳过，需核对 failsafe 报告。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-ownership-postgresql.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-ownership-postgresql.md)。

@@ -1,7 +1,7 @@
 package group.zn.zero.net.netty;
 
 import group.zn.zero.core.error.ZeroException;
-import group.zn.zero.net.IConnection;
+import group.zn.zero.net.RequestDeadline;
 import group.zn.zero.net.error.NetErrorCode;
 import group.zn.zero.net.lifecycle.ConnectionLifecycleEventType;
 import group.zn.zero.net.lifecycle.ConnectionLifecycleObservation;
@@ -35,6 +35,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /**
  * 单个 Netty TCP 连接的 production lifecycle 会话。
@@ -48,11 +49,13 @@ final class NettyProductionLifecycleSession {
     /** Netty handler 上下文。 */
     private final ChannelHandlerContext context;
     /** 传输连接。 */
-    private final IConnection connection;
+    private final NettyConnection connection;
     /** 共享 lifecycle 装配。 */
     private final ProductionNetworkLifecycle lifecycle;
     /** 已通过门控的 frame 投递回调。 */
-    private final Consumer<ProtocolFrame> readyFrameConsumer;
+    private final BiConsumer<ProtocolFrame, NettyInboundRequests.Request> readyFrameConsumer;
+    /** 与业务队列/响应共用同一owner，安全阶段不另开字节预算。 */
+    private final NettyInboundRequests requests;
     /** 连接建立回调。 */
     private final Runnable establishedCallback;
     /** observer 失败回调。 */
@@ -60,7 +63,7 @@ final class NettyProductionLifecycleSession {
     /** 保持单连接事件提交顺序的 observer 调度器；未启用观测时为空。 */
     private final OrderedObserverDispatcher observerDispatcher;
     /** 鉴权期间的有界 frame 队列。 */
-    private final Queue<ProtocolFrame> pendingFrames = new ArrayDeque<>();
+    private final Queue<PendingFrame> pendingFrames = new ArrayDeque<>();
     /** 连接内按到达顺序等待 replay 判定的 frame 队列。 */
     private final Queue<PendingReplayCheck> pendingReplayChecks = new ArrayDeque<>();
     /** 连接级 traceId。 */
@@ -68,6 +71,8 @@ final class NettyProductionLifecycleSession {
 
     /** 当前生命周期状态。 */
     private ConnectionLifecycleState state = ConnectionLifecycleState.ACCEPTED;
+    /** 仅用于外部晚回调快速退出；状态机及队列仍只由EventLoop操作。 */
+    private volatile boolean inactive;
     /** 待完成的异步安全检查数量。 */
     private int pendingSecurityChecks;
     /** 当前是否有正在调用 replay provider 的队头元素。 */
@@ -101,14 +106,16 @@ final class NettyProductionLifecycleSession {
      */
     NettyProductionLifecycleSession(
             final ChannelHandlerContext context,
-            final IConnection connection,
+            final NettyConnection connection,
             final ProductionNetworkLifecycle lifecycle,
-            final Consumer<ProtocolFrame> readyFrameConsumer,
+            final NettyInboundRequests requests,
+            final BiConsumer<ProtocolFrame, NettyInboundRequests.Request> readyFrameConsumer,
             final Runnable establishedCallback,
             final Consumer<Throwable> observerFailureCallback) {
         this.context = Objects.requireNonNull(context, "context");
         this.connection = Objects.requireNonNull(connection, "connection");
         this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle");
+        this.requests = Objects.requireNonNull(requests, "requests");
         this.readyFrameConsumer = Objects.requireNonNull(readyFrameConsumer, "readyFrameConsumer");
         this.establishedCallback = Objects.requireNonNull(establishedCallback, "establishedCallback");
         this.observerFailureCallback = Objects.requireNonNull(observerFailureCallback, "observerFailureCallback");
@@ -178,30 +185,45 @@ final class NettyProductionLifecycleSession {
      * 处理入站 frame。
      *
      * @param frame 入站 frame；不可为空。
-     * @return true 表示 frame 已占用 in-flight 预算，可以投递业务 handler。
+     * 应用帧在安全队列之前取得统一请求额度，由ready回调移交，控制帧不进入业务。
      */
-    boolean onFrame(final ProtocolFrame frame) {
+    void onFrame(final ProtocolFrame frame, final RequestDeadline deadline) {
         requireEventLoop();
         ProtocolFrame current = Objects.requireNonNull(frame, "frame");
         if (state == ConnectionLifecycleState.ACCEPTED
                 || state == ConnectionLifecycleState.HANDSHAKING
                 || state == ConnectionLifecycleState.AUTHENTICATING) {
             if (!admitAdmissionFrame(current)) {
-                return false;
+                return;
             }
         }
-        return switch (state) {
-            case ACCEPTED -> {
-                handleHandshake(current);
-                yield false;
-            }
-            case HANDSHAKING, AUTHENTICATING -> {
-                enqueueDuringAdmission(current);
-                yield false;
-            }
-            case ESTABLISHED -> handleEstablishedFrame(current);
-            case DRAINING, REJECTED, CLOSED -> false;
-        };
+        switch (state) {
+            case ACCEPTED -> handleHandshake(current);
+            case HANDSHAKING, AUTHENTICATING, ESTABLISHED -> admitApplicationFrame(current, deadline);
+            case DRAINING, REJECTED, CLOSED -> { }
+        }
+    }
+
+    /** 应用帧的单一预算入口，拒绝发生在安全队列/异步provider之前。 */
+    private void admitApplicationFrame(final ProtocolFrame frame, final RequestDeadline deadline) {
+        NettyInboundRequests.Request request = null;
+        try {
+            request = requests.admit(context, frame, deadline, this::applicationFailed);
+            if (request == null) return;
+            if (state == ConnectionLifecycleState.ESTABLISHED) handleEstablishedFrame(frame, request);
+            else enqueueDuringAdmission(frame, request);
+        } catch (RuntimeException | Error failure) {
+            if (request != null) request.complete();
+            applicationFailed(failure);
+        }
+    }
+
+    private void applicationFailed(final Throwable cause) {
+        NetErrorCode code = netErrorCode(cause, NetErrorCode.HANDLER_FAILED);
+        reject(ConnectionLifecycleEventType.FRAME_REJECTED, code,
+                code == NetErrorCode.INBOUND_OVERFLOW ? ConnectionRejectionReason.INBOUND_OVERFLOW
+                        : ConnectionRejectionReason.INTERNAL_FAILURE,
+                NetworkRateLimitScope.FRAME, cause);
     }
 
     private boolean admitAdmissionFrame(final ProtocolFrame frame) {
@@ -250,8 +272,9 @@ final class NettyProductionLifecycleSession {
      */
     void onChannelInactive() {
         requireEventLoop();
+        inactive = true;
         cancelTimers();
-        pendingFrames.clear();
+        clearPendingFrames();
         clearReplayChecks();
         inboundInFlight = 0;
         if (state != ConnectionLifecycleState.CLOSED) {
@@ -453,7 +476,8 @@ final class NettyProductionLifecycleSession {
         drainPendingFrames();
     }
 
-    private void enqueueDuringAdmission(final ProtocolFrame frame) {
+    private void enqueueDuringAdmission(final ProtocolFrame frame, final NettyInboundRequests.Request request) {
+        request.enter("authentication-queue");
         if (pendingFrames.size() + inboundInFlight >= lifecycle.config().maxInboundFrames()) {
             reject(
                     ConnectionLifecycleEventType.INBOUND_OVERFLOW,
@@ -461,12 +485,14 @@ final class NettyProductionLifecycleSession {
                     ConnectionRejectionReason.INBOUND_OVERFLOW,
                     NetworkRateLimitScope.FRAME,
                     null);
+            request.complete();
             return;
         }
-        pendingFrames.add(frame);
+        pendingFrames.add(new PendingFrame(frame, request));
     }
 
-    private boolean handleEstablishedFrame(final ProtocolFrame frame) {
+    private void handleEstablishedFrame(final ProtocolFrame frame, final NettyInboundRequests.Request request) {
+        request.enter("security-admission");
         boolean heartbeat;
         try {
             heartbeat = lifecycle.policy().isHeartbeat(connection, frame);
@@ -477,7 +503,7 @@ final class NettyProductionLifecycleSession {
                     ConnectionRejectionReason.INTERNAL_FAILURE,
                     NetworkRateLimitScope.FRAME,
                     ex);
-            return false;
+            request.complete(); return;
         }
         if (heartbeat) {
             missedHeartbeats = 0;
@@ -488,7 +514,7 @@ final class NettyProductionLifecycleSession {
                     NetworkRateLimitScope.NONE,
                     null,
                     0L);
-            return false;
+            request.complete(); return;
         }
         // 任意合法业务流量都证明链路存活，不能只依赖显式 heartbeat 帧。
         missedHeartbeats = 0;
@@ -504,7 +530,7 @@ final class NettyProductionLifecycleSession {
                         ConnectionRejectionReason.UNAUTHENTICATED,
                         NetworkRateLimitScope.FRAME,
                         null);
-                return false;
+                request.complete(); return;
             }
             if (!securityContext.allows("network.request")) {
                 reject(
@@ -513,7 +539,7 @@ final class NettyProductionLifecycleSession {
                         ConnectionRejectionReason.AUTHORIZATION_DENIED,
                         NetworkRateLimitScope.FRAME,
                         null);
-                return false;
+                request.complete(); return;
             }
             if (pendingSecurityChecks + inboundInFlight >= lifecycle.config().maxInboundFrames()) {
                 reject(
@@ -522,18 +548,19 @@ final class NettyProductionLifecycleSession {
                         ConnectionRejectionReason.INBOUND_OVERFLOW,
                         NetworkRateLimitScope.FRAME,
                         null);
-                return false;
+                request.complete(); return;
             }
             pendingSecurityChecks++;
             pendingReplayChecks.add(new PendingReplayCheck(
                     securityPolicy,
                     frame,
                     securityContext,
-                    nextReplaySequence++));
+                    nextReplaySequence++, request));
             startNextReplayCheck();
-            return false;
+            return;
         }
-        return admitEstablishedFrame(frame);
+        if (admitEstablishedFrame(frame)) readyFrameConsumer.accept(frame, request);
+        else request.complete();
     }
 
     /** 只启动队头 replay 检查，异步完成顺序不会改变同一连接的 frame 顺序。 */
@@ -545,18 +572,21 @@ final class NettyProductionLifecycleSession {
         if (next == null) {
             return;
         }
+        if (next.request.deadline().expired()) { requestExpired("replay-queue"); return; }
         replayCheckInProgress = true;
         CompletionStage<ReplayProtection.ReplayDecision> stage;
         try {
+            next.request.enter("replay-check");
             stage = next.policy().checkReplayAsync(
                     connection.connectionId(), next.frame(), next.identity(), next.sequence());
+            next.request.trackActual(stage);
         } catch (RuntimeException | Error failure) {
             replayCompleted(next, null, failure);
             return;
         }
         next.timeoutTask = context.executor().schedule(
                 () -> replayCompleted(next, null, new TimeoutException("network replay check timed out")),
-                lifecycle.config().authenticationTimeout().toNanos(),
+                Math.min(lifecycle.config().authenticationTimeout().toNanos(), next.request.deadline().remainingNanos()),
                 TimeUnit.NANOSECONDS);
         try {
             stage.whenComplete((replay, cause) -> executeOnEventLoop(
@@ -578,14 +608,17 @@ final class NettyProductionLifecycleSession {
         cancel(check.timeoutTask);
         pendingSecurityChecks--;
         if (state != ConnectionLifecycleState.ESTABLISHED) {
+            check.request.complete();
             return;
         }
+        if (check.request.deadline().expired()) { check.request.complete(); requestExpired("replay-check"); return; }
         SecurityContext currentIdentity = connection.attributes()
                 .get(ProductionNetworkConnectionAttributes.SECURITY_CONTEXT).orElse(null);
         if (currentIdentity != check.identity() || currentIdentity.expired(Instant.now())
                 || !currentIdentity.allows("network.request")) {
             reject(ConnectionLifecycleEventType.CONNECTION_REJECTED, NetErrorCode.UNAUTHENTICATED,
                     ConnectionRejectionReason.UNAUTHENTICATED, NetworkRateLimitScope.FRAME, null);
+            check.request.complete();
             return;
         }
         if (cause != null || replay == null || replay != ReplayProtection.ReplayDecision.ACCEPTED) {
@@ -604,13 +637,13 @@ final class NettyProductionLifecycleSession {
                     errorCode,
                     0L);
             // 向客户端发送错误帧，避免 replay 拒绝被静默丢弃导致客户端永久等待。
-            sendErrorFrame(check.frame(), errorCode);
+            sendErrorFrame(check.frame(), errorCode, check.request);
             scheduleNextReplayCheck();
             return;
         }
         if (admitEstablishedFrame(check.frame())) {
-            readyFrameConsumer.accept(check.frame());
-        }
+            readyFrameConsumer.accept(check.frame(), check.request);
+        } else check.request.complete();
         scheduleNextReplayCheck();
     }
 
@@ -624,14 +657,17 @@ final class NettyProductionLifecycleSession {
     }
 
     /** 向客户端发送关联原请求的错误帧；仅 EventLoop 调用，发送失败进入生命周期观测并关闭。 */
-    private void sendErrorFrame(final ProtocolFrame request, final NetErrorCode errorCode) {
-        if (!context.channel().isActive()) return;
+    private void sendErrorFrame(final ProtocolFrame request, final NetErrorCode errorCode, final NettyInboundRequests.Request admitted) {
+        if (!context.channel().isActive()) { admitted.complete(); return; }
         try {
-            connection.send(group.zn.zero.protocol.ProtocolErrorFrames.response(request, errorCode.code()))
+            admitted.enter("security-error-write");
+            connection.sendFrames(java.util.List.of(group.zn.zero.protocol.ProtocolErrorFrames.response(request, errorCode.code())), admitted.deadline())
                     .whenComplete((ignored, failure) -> {
-                        if (failure != null) context.executor().execute(() -> errorFrameFailed(failure));
+                        admitted.complete();
+                        if (failure != null) executeOnEventLoop(() -> errorFrameFailed(failure));
                     });
         } catch (RuntimeException failure) {
+            admitted.complete();
             errorFrameFailed(failure);
         }
     }
@@ -677,12 +713,26 @@ final class NettyProductionLifecycleSession {
     }
 
     private void drainPendingFrames() {
-        ProtocolFrame frame;
+        PendingFrame frame;
         while (state == ConnectionLifecycleState.ESTABLISHED && (frame = pendingFrames.poll()) != null) {
-            if (handleEstablishedFrame(frame)) {
-                readyFrameConsumer.accept(frame);
+            try { handleEstablishedFrame(frame.frame(), frame.request()); }
+            catch (RuntimeException | Error failure) {
+                frame.request().complete(); applicationFailed(failure);
             }
         }
+    }
+
+    /** 鉴权前排队的应用帧也使用原截止点；不把握手控制帧当业务请求。 */
+    private void requestExpired(final String phase) {
+        reject(ConnectionLifecycleEventType.FRAME_REJECTED, NetErrorCode.REQUEST_TIMEOUT,
+                ConnectionRejectionReason.INTERNAL_FAILURE, NetworkRateLimitScope.FRAME,
+                ZeroException.of(NetErrorCode.REQUEST_TIMEOUT,
+                        "request deadline exceeded at " + phase + "; execution outcome may be unknown", null));
+    }
+
+    private void clearPendingFrames() {
+        PendingFrame frame;
+        while ((frame = pendingFrames.poll()) != null) frame.request().complete();
     }
 
     private void scheduleHeartbeatCheck() {
@@ -727,7 +777,7 @@ final class NettyProductionLifecycleSession {
             return;
         }
         cancelTimers();
-        pendingFrames.clear();
+        clearPendingFrames();
         clearReplayChecks();
         transition(ConnectionLifecycleState.REJECTED);
         emit(event, ConnectionLifecycleResult.REJECTED, reason, scope, errorCode, 0L);
@@ -953,10 +1003,18 @@ final class NettyProductionLifecycleSession {
     }
 
     private void executeOnEventLoop(final Runnable task) {
+        if (inactive) return;
         if (context.executor().inEventLoop()) {
             task.run();
         } else {
-            context.executor().execute(task);
+            try { context.executor().execute(() -> { if (!inactive) task.run(); }); }
+            catch (java.util.concurrent.RejectedExecutionException rejected) {
+                // 不在完成线程运行状态机；真实replay owner由其独立完成回调负责。
+                try {
+                    observerFailureCallback.accept(ZeroException.of(NetErrorCode.HANDLER_FAILED,
+                            "EventLoop rejected lifecycle completion", rejected));
+                } finally { if (context.channel().isOpen()) context.close(); }
+            }
         }
     }
 
@@ -986,10 +1044,11 @@ final class NettyProductionLifecycleSession {
         cancel(heartbeatTask);
     }
 
-    /** 取消连接私有 replay 超时任务，并释放已占用的入站预算。 */
+    /** 结束连接私有replay观察；统一owner仍等待实际provider stage结束后才归还额度。 */
     private void clearReplayChecks() {
         for (PendingReplayCheck check : pendingReplayChecks) {
             cancel(check.timeoutTask);
+            check.request.complete();
         }
         pendingReplayChecks.clear();
         replayCheckInProgress = false;
@@ -1004,6 +1063,8 @@ final class NettyProductionLifecycleSession {
 
     /** 一个尚未完成的连接内 replay 判定；仅所属 EventLoop 可变。 */
     private static final class PendingReplayCheck {
+        /** 完整应用帧准入时固定，安全检查不能重新起算。 */
+        private final NettyInboundRequests.Request request;
         /** 当前安全策略。 */
         private final SecurityNetworkPolicy policy;
         /** 等待判定的业务帧。 */
@@ -1019,11 +1080,12 @@ final class NettyProductionLifecycleSession {
                 final SecurityNetworkPolicy policy,
                 final ProtocolFrame frame,
                 final SecurityContext identity,
-                final long sequence) {
+                final long sequence, final NettyInboundRequests.Request request) {
             this.policy = Objects.requireNonNull(policy, "policy");
             this.frame = Objects.requireNonNull(frame, "frame");
             this.identity = Objects.requireNonNull(identity, "identity");
             this.sequence = sequence;
+            this.request = request;
         }
 
         private SecurityNetworkPolicy policy() {
@@ -1042,4 +1104,7 @@ final class NettyProductionLifecycleSession {
             return sequence;
         }
     }
+
+    /** 鉴权期间有界缓存的应用帧与其原始期限；仅EventLoop访问。 */
+    private record PendingFrame(ProtocolFrame frame, NettyInboundRequests.Request request) { }
 }

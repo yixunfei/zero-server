@@ -39,13 +39,21 @@ public final class RpcCallContext {
      */
     private final long timeoutMillis;
 
+    /** 可选父span传播字段；不参与身份或路由决策。 */
+    private final String traceParent;
+
     private RpcCallContext(final String replyTopic, final String traceId, final long timeoutMillis) {
+        this(replyTopic, traceId, timeoutMillis, "");
+    }
+
+    private RpcCallContext(final String replyTopic, final String traceId, final long timeoutMillis, final String traceParent) {
         if (timeoutMillis < 0L) {
             throw new IllegalArgumentException("timeoutMillis must not be negative");
         }
         this.replyTopic = replyTopic;
         this.traceId = traceId;
         this.timeoutMillis = timeoutMillis;
+        this.traceParent = RpcRequest.validatedTraceParent(traceParent);
     }
 
     /**
@@ -151,7 +159,7 @@ public final class RpcCallContext {
      * @throws NullPointerException 当 traceId 为空时抛出。
      */
     public RpcCallContext withTraceId(final String value) {
-        return new RpcCallContext(replyTopic, Objects.requireNonNull(value, "value"), timeoutMillis);
+        return new RpcCallContext(replyTopic, Objects.requireNonNull(value, "value"), timeoutMillis, traceParent);
     }
 
     /**
@@ -162,7 +170,7 @@ public final class RpcCallContext {
      * @throws NullPointerException 当 reply topic 为空时抛出。
      */
     public RpcCallContext withReplyTopic(final String value) {
-        return new RpcCallContext(Objects.requireNonNull(value, "value"), traceId, timeoutMillis);
+        return new RpcCallContext(Objects.requireNonNull(value, "value"), traceId, timeoutMillis, traceParent);
     }
 
     /**
@@ -173,8 +181,20 @@ public final class RpcCallContext {
      * @throws IllegalArgumentException 当超时毫秒数为负数时抛出。
      */
     public RpcCallContext withTimeoutMillis(final long value) {
-        return new RpcCallContext(replyTopic, traceId, value);
+        return new RpcCallContext(replyTopic, traceId, value, traceParent);
     }
+
+    /**
+     * 显式绑定父span；不从ThreadLocal日志猜测，不修改身份和关联traceId。
+     * @param value 空或55位可见ASCII，null移除；追踪adapter负责语义与traceId一致性。
+     * @return 新上下文，线程安全。
+     */
+    public RpcCallContext withTraceParent(final String value) {
+        return new RpcCallContext(replyTopic, traceId, timeoutMillis, value);
+    }
+
+    /** @return 可选父上下文；无时为空，不代表已采样或已经授权。 */
+    public String traceParent() { return traceParent; }
 
     /**
      * 解析最终 reply topic。

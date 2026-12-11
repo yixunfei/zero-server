@@ -52,6 +52,29 @@ class ZeroBinaryFrameCodecTest {
         assertThrows(ZeroException.class, () -> codec.decode(bytes));
     }
 
+    /** 公开头部副本可以被改动，所有 codec 实例继续使用固定线格式。 */
+    @Test
+    void exportedMagicDoesNotChangeOtherCodecInstances() {
+        var frame = new ProtocolFrame(7, 1, 0, null, new byte[] {1, 2});
+        byte[] canonical = new ZeroBinaryFrameCodec().encode(frame);
+        byte saved = ZeroBinaryFrameCodec.MAGIC[0];
+        try {
+            ZeroBinaryFrameCodec.MAGIC[0] = 'X';
+            byte[] own = ZeroBinaryFrameCodec.magicBytes();
+            own[1] = 'Y';
+            assertArrayEquals(new byte[] {'Z', 'R', 'O', '1'}, ZeroBinaryFrameCodec.magicBytes());
+
+            var codec = new ZeroBinaryFrameCodec();
+            assertArrayEquals(canonical, codec.encode(frame));
+            assertEquals(frame.protocolId(), codec.decode(canonical).protocolId());
+            byte[] altered = canonical.clone();
+            altered[0] = 'X';
+            assertThrows(ZeroException.class, () -> codec.decode(altered));
+        } finally {
+            ZeroBinaryFrameCodec.MAGIC[0] = saved;
+        }
+    }
+
     /**
      * 验证截断帧会被拒绝。
      */
@@ -83,7 +106,7 @@ class ZeroBinaryFrameCodecTest {
     void invalidProtocolVersionShouldFail() {
         ZeroBinaryFrameCodec codec = new ZeroBinaryFrameCodec();
         group.zn.zero.protocol.buffer.ZeroWriter writer = new group.zn.zero.protocol.buffer.ZeroWriter();
-        writer.writeBytes(ZeroBinaryFrameCodec.MAGIC);
+        writer.writeBytes(ZeroBinaryFrameCodec.magicBytes());
         writer.writeUnsignedInt(ZeroBinaryFrameCodec.FRAME_VERSION);
         writer.writeUnsignedInt(0);
         writer.writeUnsignedInt(0);

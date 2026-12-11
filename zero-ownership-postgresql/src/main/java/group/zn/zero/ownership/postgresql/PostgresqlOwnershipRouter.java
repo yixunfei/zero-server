@@ -1,6 +1,7 @@
 package group.zn.zero.ownership.postgresql;
 
 import group.zn.zero.ownership.OwnershipException;
+import group.zn.zero.ownership.OwnershipErrorCode;
 import group.zn.zero.ownership.OwnershipLease;
 import group.zn.zero.ownership.OwnershipResource;
 import group.zn.zero.ownership.OwnershipRoute;
@@ -112,12 +113,12 @@ public final class PostgresqlOwnershipRouter implements OwnershipRouter {
             PostgresqlOwnershipSupport.bindResource(statement, lease.resource(), 1);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
-                    throw new OwnershipException("resource has no ownership lease");
+                    throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "resource has no ownership lease");
                 }
                 OwnershipLease current = PostgresqlOwnershipSupport.lease(result, lease.resource());
                 Instant now = PostgresqlOwnershipSupport.databaseNow(connection);
                 if (!sameLease(current, lease) || !current.validAt(now)) {
-                    throw new OwnershipException("stale or expired ownership lease");
+                    throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "stale or expired ownership lease");
                 }
             }
         }

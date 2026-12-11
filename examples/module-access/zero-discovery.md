@@ -22,6 +22,10 @@
 
 本地注册、分组/集群/健康与业务标签选择、健康切换和注销；不创建网络监听，不证明远程可达。
 
+订阅者接收某项服务的实例快照；根据新快照替换本地视图，并在组件退出时撤销订阅。内存注册表的实例状态仅在本进程内可见。
+
+实现入口见 [InMemoryServiceDiscovery.java](../../zero-discovery/src/main/java/group/zn/zero/discovery/InMemoryServiceDiscovery.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/discovery/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [DiscoveryConsumerTest.java](../modular-composition/discovery/src/test/java/group/zn/zero/examples/composition/DiscoveryConsumerTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

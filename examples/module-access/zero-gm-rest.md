@@ -22,6 +22,10 @@ GM REST transport 边界。
 
 真实 REST 适配到授权/审批/幂等/审计链，但使用本地身份 fixture 和内存请求，不监听 HTTP 端口。
 
+在 HTTP 入口调用 GmRestTransportAdapter.handle，向适配器注入身份、授权与审计。缺少可信实现时可使用 failClosed，避免启动时意外开放管理命令。
+
+实现入口见 [GmRestTransportAdapter.java](../../zero-gm-rest/src/main/java/group/zn/zero/gm/rest/GmRestTransportAdapter.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/gm/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [GmRestTransportAdapterTest.java](../../zero-gm-rest/src/test/java/group/zn/zero/gm/rest/GmRestTransportAdapterTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

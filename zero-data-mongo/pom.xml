@@ -13,12 +13,16 @@
 
     <artifactId>zero-data-mongo</artifactId>
     <name>zeroServer Mongo Data Adapter</name>
-    <description>MongoDB 数据适配器占位模块。</description>
+    <description>MongoDB 数据适配器与 BSON envelope store。</description>
 
     <dependencies>
         <dependency>
             <groupId>group.zn.zero</groupId>
             <artifactId>zero-data</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>group.zn.zero</groupId>
+            <artifactId>zero-data-json</artifactId>
         </dependency>
         <dependency>
             <groupId>org.mongodb</groupId>

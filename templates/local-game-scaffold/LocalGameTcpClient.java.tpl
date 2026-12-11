@@ -66,9 +66,8 @@ public final class __CLIENT_CLASS__ {
             throw new IllegalStateException("listener reported a dispatch failure: "
                     + new String(response.payload(), java.nio.charset.StandardCharsets.UTF_8));
         }
-        ZeroReader reader = new ZeroReader(response.payload());
-        var login = __PACKAGE__.generated.dto.codec.GameLoginResultProtocolDTOCodec.INSTANCE.read(reader);
-        if (reader.isReadable() || login.uid <= 0 || login.sessionId == null || login.sessionId.isBlank()) {
+        __CLIENT_LOGIN_RESPONSE__
+        if (login.uid <= 0 || login.sessionId == null || login.sessionId.isBlank()) {
             throw new IllegalStateException("invalid typed login response");
         }
         String mode = runtime.require(group.zn.zero.runtime.bootstrap.RuntimeBasics.CONFIG)
@@ -127,9 +126,27 @@ public final class __CLIENT_CLASS__ {
         request.accountId = SMOKE_ACCOUNT;
         request.token = SMOKE_TOKEN;
         request.traceId = "trace-tcp-smoke";
+        return new ProtocolFrame(ProtocolIds.GAME_LOGIN_PROTOCOL, 1, 0, null, __CLIENT_LOGIN_PAYLOAD__);
+    }
+
+    /**
+     * 验证尚未绑定的身份适配器拒绝登录；只使用本地回环连接。
+     * @param address 服务地址；不可为空。
+     * @throws Exception 连接失败或服务错误地接受登录。
+     */
+    public static void verifyUnboundIdentityRejected(final String address) throws Exception {
+        var response = exchange(address, new ZeroBinaryFrameCodec(), loginFrame());
+        if (!group.zn.zero.protocol.ProtocolFeature.ERROR.enabledIn(response.flags())
+                || !new String(response.payload(), java.nio.charset.StandardCharsets.UTF_8)
+                        .contains(group.zn.zero.core.error.SystemErrorCode.CONFIGURATION_ERROR.code())) {
+            throw new IllegalStateException("unbound identity adapter accepted a request");
+        }
+    }
+
+    private static byte[] encodeLogin(final GameLoginProtocolDTO request) {
         try (group.zn.zero.protocol.buffer.ZeroWriter writer = new group.zn.zero.protocol.buffer.ZeroWriter()) {
             GameLoginProtocolDTOCodec.INSTANCE.write(writer, request);
-            return new ProtocolFrame(ProtocolIds.GAME_LOGIN_PROTOCOL, 1, 0, null, writer.toByteArray());
+            return writer.toByteArray();
         }
     }
 

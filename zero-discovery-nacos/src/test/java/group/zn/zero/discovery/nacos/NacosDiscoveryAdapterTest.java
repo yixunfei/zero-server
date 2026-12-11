@@ -108,18 +108,21 @@ class NacosDiscoveryAdapterTest {
      * 验证停止流程会尽力执行全部远端清理，并把后续失败挂到首个失败上。
      */
     @Test
-    void stopShouldAggregateAllCleanupFailuresAndRemainIdempotent() {
+    void stopShouldRetainFirstFailureWhileExplicitCleanupCanFinish() {
         List<String> cleanupCalls = new ArrayList<>();
+        var failCleanup = new java.util.concurrent.atomic.AtomicBoolean(true);
         NamingService namingService = namingService((proxy, method, arguments) -> switch (method.getName()) {
             case "getServerStatus" -> "UP";
             case "getAllInstances", "selectInstances" -> List.of();
             case "unsubscribe", "shutDown" -> {
                 cleanupCalls.add(method.getName());
-                throw new AssertionError(method.getName());
+                if (failCleanup.get()) throw new AssertionError(method.getName());
+                yield null;
             }
             case "deregisterInstance" -> {
                 cleanupCalls.add(method.getName());
-                throw nacosFailure(method.getName());
+                if (failCleanup.get()) throw nacosFailure(method.getName());
+                yield null;
             }
             default -> defaultValue(method.getReturnType());
         });
@@ -130,12 +133,16 @@ class NacosDiscoveryAdapterTest {
         adapter.subscribe(ServiceQuery.of("logic-service"), event -> { });
 
         ZeroException exception = assertThrows(ZeroException.class, adapter::stop);
-        int callCountAfterFailure = cleanupCalls.size();
-        adapter.stop();
-
         assertEquals(List.of("unsubscribe", "deregisterInstance", "shutDown"), cleanupCalls);
         assertEquals(2, exception.getSuppressed().length);
-        assertEquals(callCountAfterFailure, cleanupCalls.size());
+        assertThrows(ZeroException.class, adapter::start);
+        failCleanup.set(false);
+        assertSame(exception, assertThrows(ZeroException.class, adapter::stop));
+        assertEquals(List.of("unsubscribe", "deregisterInstance", "shutDown", "deregisterInstance", "shutDown"), cleanupCalls);
+        assertSame(exception, assertThrows(ZeroException.class, adapter::stop));
+        assertEquals(5, cleanupCalls.size());
+        adapter.start();
+        adapter.stop();
     }
 
     /**
@@ -235,7 +242,11 @@ class NacosDiscoveryAdapterTest {
 
         assertEquals(
                 "1237",
-                captured.get().getProperty(PropertyKeyConst.CONFIG_REQUEST_TIMEOUT));
+                captured.get().getProperty(com.alibaba.nacos.api.naming.CommonParams.NAMING_REQUEST_TIMEOUT));
+        var actual = com.alibaba.nacos.client.env.NacosClientProperties.PROTOTYPE.derive(captured.get());
+        assertEquals("1237", actual.getProperty(com.alibaba.nacos.api.naming.CommonParams.NAMING_REQUEST_TIMEOUT));
+        assertEquals(0, com.alibaba.nacos.common.remote.client.RpcClientConfigFactory.getInstance()
+                .createGrpcClientConfig(actual.asProperties(), Map.of()).retryTimes());
     }
 
     /**

@@ -31,6 +31,6 @@ mvn -B -ntp -pl zero-discovery-nacos -am "-Dtest=NacosRpcMetadataMapperTest" "-D
 
 测试位于 Nacos 模块，但本方法使用 InMemoryServiceDiscovery；验证路由解析，不连接外部 Nacos。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-rpc-discovery.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-rpc-discovery.md)。

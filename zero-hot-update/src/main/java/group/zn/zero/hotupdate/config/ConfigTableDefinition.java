@@ -18,6 +18,7 @@ import java.util.Set;
  * @param keyDecoder key 文本转换器；不可为空。
  * @param rowDecoder 行转换器；不可为空。
  * @param validator 完整表校验器；不可为空。
+ * @param readPolicy 读取预算及表头策略；不可为空。
  * @author zn
  */
 public record ConfigTableDefinition<K, V>(
@@ -27,7 +28,8 @@ public record ConfigTableDefinition<K, V>(
         Set<String> requiredColumns,
         ConfigValueDecoder<K> keyDecoder,
         CsvRowDecoder<V> rowDecoder,
-        ConfigTableValidator<K, V> validator) {
+        ConfigTableValidator<K, V> validator,
+        ConfigCsvReadPolicy readPolicy) {
 
     /**
      * 配置表定义标准化构造器。
@@ -47,6 +49,7 @@ public record ConfigTableDefinition<K, V>(
         keyDecoder = Objects.requireNonNull(keyDecoder, "keyDecoder");
         rowDecoder = Objects.requireNonNull(rowDecoder, "rowDecoder");
         validator = Objects.requireNonNull(validator, "validator");
+        readPolicy = Objects.requireNonNull(readPolicy, "readPolicy");
     }
 
     /**
@@ -76,7 +79,8 @@ public record ConfigTableDefinition<K, V>(
                 requiredColumns,
                 keyDecoder,
                 rowDecoder,
-                ConfigTableValidator.noOp());
+                ConfigTableValidator.noOp(),
+                ConfigCsvReadPolicy.defaults());
     }
 
     private static String requireText(final String value, final String name) {

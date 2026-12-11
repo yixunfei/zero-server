@@ -1,6 +1,6 @@
 package group.zn.zero.ownership.postgresql;
 
-import group.zn.zero.core.error.SystemErrorCode;
+import group.zn.zero.ownership.OwnershipErrorCode;
 import group.zn.zero.ownership.OwnershipException;
 import group.zn.zero.ownership.OwnershipLease;
 import group.zn.zero.ownership.OwnershipResource;
@@ -53,7 +53,7 @@ final class PostgresqlOwnershipSupport {
 
     static OwnershipException failure(final String message, final SQLException failure) {
         return new OwnershipException(
-                SystemErrorCode.SYSTEM_ERROR,
+                "ZB001".equals(failure.getSQLState()) ? OwnershipErrorCode.STORAGE_CAPACITY : OwnershipErrorCode.STORAGE_UNAVAILABLE,
                 message + ": " + failure.getSQLState(),
                 failure);
     }

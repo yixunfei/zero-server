@@ -31,6 +31,6 @@ mvn -B -ntp -pl zero-net-kcp-redis -am "-Dtest=RedisKcpSessionStoreTest" "-Dsure
 
 显式设置 ZERO_REDIS_URI，使用隔离 Redis。未设 ZERO_REDIS_URI 且默认 Redis 不可达时会跳过；显式配置不可达地址则失败。必须核对 surefire 报告。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-net-kcp-redis.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-net-kcp-redis.md)。

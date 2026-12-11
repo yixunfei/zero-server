@@ -20,8 +20,12 @@ Java 21、测试和质量插件。
 
 构建配置示例；Parent/BOM/生成器通过 POM 接入，不是 Java 业务对象。
 
-从 [pom.xml](../rpg-minimal/pom.xml) 的 **parent / pluginManagement** 开始。保留完整示例或测试中的 imports、依赖和资源关闭逻辑。
+从 [pom.xml](../rpg-minimal/pom.xml) 的 parent 元素查看继承方式。插件配置集中在框架父 POM。
 上述单模块坐标用于选择能力；复制整个场景时请同时参考它的 POM，按实际组合声明其他模块。
+
+独立工程将此 POM 配为 parent 以继承构建约束；仓库外引用时用空 relativePath 从制品仓库解析。业务模块需要的依赖仍应显式声明。
+
+实现入口见 [pom.xml](../../zero-parent/pom.xml)。
 
 ## 验证
 
@@ -32,7 +36,5 @@ mvn -B -ntp -f examples/rpg-minimal/pom.xml test
 ```
 
 本入口不需要外部中间件。验证通过只代表这里展示的本地流程或契约。
-
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
 
 相关入口：[根示例索引](../README.md)、[模块图](../../docs/module-map.md)。

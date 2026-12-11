@@ -265,24 +265,27 @@ public final class ScaffoldUpgradeService {
         if (!Files.isRegularFile(manifestPath)) {
             throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-REQUIRED", "zero-scaffold.json 不存在");
         }
-        ScaffoldOwnershipManifest manifest = ScaffoldOwnershipManifest.parse(
-                Files.readString(manifestPath, StandardCharsets.UTF_8));
-        if (manifest.files().isEmpty() || !manifest.rejectedEntries().isEmpty()) {
-            throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-INVALID",
-                    "ownership 记录不可采用，需人工核对: " + manifest.rejectedEntries());
+        try (UpgradeLock ignored = acquireLock(target)) {
+            ScaffoldCreationTransaction.validate(manifestPath);
+            ScaffoldOwnershipManifest manifest = ScaffoldOwnershipManifest.parse(
+                    Files.readString(manifestPath, StandardCharsets.UTF_8));
+            if (manifest.files().isEmpty() || !manifest.rejectedEntries().isEmpty()) {
+                throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-INVALID",
+                        "ownership 记录不可采用，需人工核对: " + manifest.rejectedEntries());
+            }
+            String marker = "{\n  \"schemaVersion\": " + manifest.schemaVersion()
+                    + ",\n  \"ownershipSchemaVersion\": " + ScaffoldOwnershipManifest.CURRENT_SCHEMA_VERSION
+                    + ",\n  \"generator\": \"zero-codegen/project-scaffold\",\n  \"files\": [\n"
+                    + ScaffoldOwnershipManifest.renderFilesArray(adopt(target, manifest)) + "\n  ]\n}\n";
+            Path staged = Files.createTempFile(target, ".zero-manifest-", ".tmp");
+            try {
+                Files.writeString(staged, marker, StandardCharsets.UTF_8);
+                atomicReplace(staged, manifestPath);
+            } finally {
+                Files.deleteIfExists(staged);
+            }
+            return marker;
         }
-        String marker = "{\n  \"schemaVersion\": " + manifest.schemaVersion()
-                + ",\n  \"ownershipSchemaVersion\": " + ScaffoldOwnershipManifest.CURRENT_SCHEMA_VERSION
-                + ",\n  \"generator\": \"zero-codegen/project-scaffold\",\n  \"files\": [\n"
-                + ScaffoldOwnershipManifest.renderFilesArray(adopt(target, manifest)) + "\n  ]\n}\n";
-        Path staged = Files.createTempFile(target, ".zero-manifest-", ".tmp");
-        try {
-            Files.writeString(staged, marker, StandardCharsets.UTF_8);
-            atomicReplace(staged, manifestPath);
-        } finally {
-            Files.deleteIfExists(staged);
-        }
-        return marker;
     }
 
     private List<ScaffoldOwnershipManifest.OwnedFile> adopt(
@@ -420,7 +423,7 @@ public final class ScaffoldUpgradeService {
     private ProjectScaffoldRequest copyTo(final ProjectScaffoldRequest request, final Path output) {
         return new ProjectScaffoldRequest(request.projectName(), request.packageName(), output,
                 request.zeroVersion(), request.template(), request.templateRoot(), request.selectedFromKeywords(),
-                request.components(), false);
+                request.components(), false, request.selections());
     }
 
     private static void atomicReplace(final Path source, final Path destination) throws IOException {

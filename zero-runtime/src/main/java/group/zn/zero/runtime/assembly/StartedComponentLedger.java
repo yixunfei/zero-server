@@ -54,7 +54,7 @@ final class StartedComponentLedger {
                         "component=" + entry.componentId);
                 if (primary == null) {
                     primary = safeFailure;
-                } else {
+                } else if (primary != safeFailure) {
                     primary.addSuppressed(safeFailure);
                 }
             }

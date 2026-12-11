@@ -13,6 +13,8 @@ import group.zn.zero.codegen.dsl.ProtocolDslDocument;
 import group.zn.zero.codegen.ProtocolCodegenOptions;
 import group.zn.zero.codegen.ProtocolCodegenRunner;
 import group.zn.zero.core.config.MapZeroConfig;
+import group.zn.zero.core.error.SystemErrorCode;
+import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.core.lifecycle.AbstractLifecycle;
 import group.zn.zero.discovery.InMemoryServiceDiscovery;
 import group.zn.zero.discovery.ServiceInstance;
@@ -23,9 +25,11 @@ import group.zn.zero.log.ZeroLogRecord;
 import group.zn.zero.logic.LocalLogicExample;
 import group.zn.zero.logic.LogicFlowResult;
 import group.zn.zero.net.IServer;
+import group.zn.zero.net.ServerType;
 import group.zn.zero.protocol.ProtocolDirection;
 import group.zn.zero.runtime.api.ComponentId;
 import group.zn.zero.runtime.api.GameRuntime;
+import group.zn.zero.runtime.api.RuntimeState;
 import group.zn.zero.runtime.bootstrap.RuntimeBasics;
 import group.zn.zero.runtime.cache.CacheRuntime;
 import group.zn.zero.runtime.data.DataRuntime;
@@ -76,6 +80,22 @@ class ZeroServerApplicationTest {
         assertTrue(application.running());
         application.stop();
         assertFalse(application.running());
+    }
+
+    @Test
+    void listenerStopFailureStillReleasesRuntimeResources() {
+        try (GameRuntime runtime = LocalRuntime.create(new MapZeroConfig(Map.of()), new InMemoryLogSink())) {
+            StopFailingServer listener = new StopFailingServer();
+            ZeroServerApplication application = new ZeroServerApplication(runtime, listener);
+            application.start();
+            assertTrue(listener.running());
+            assertTrue(runtime.report().pendingResourceCloseCount() > 0);
+
+            assertSame(listener.failure, assertThrows(ZeroException.class, application::stop));
+
+            assertEquals(RuntimeState.STOPPED, runtime.runtimeState());
+            assertEquals(0, runtime.report().pendingResourceCloseCount());
+        }
     }
 
     /**
@@ -334,6 +354,19 @@ class ZeroServerApplicationTest {
             Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING);
         }
         return target;
+    }
+
+    private static final class StopFailingServer extends AbstractLifecycle implements IServer {
+        private final ZeroException failure = ZeroException.of(SystemErrorCode.SYSTEM_ERROR, "test listener stop", null);
+
+        @Override
+        protected void doStop() { throw failure; }
+
+        @Override
+        public String bindAddress() { return "in-memory test"; }
+
+        @Override
+        public ServerType serverType() { return ServerType.TCP; }
     }
 
     /**

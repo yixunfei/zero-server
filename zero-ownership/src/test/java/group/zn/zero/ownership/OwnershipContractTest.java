@@ -210,6 +210,16 @@ class OwnershipContractTest {
     }
 
     @Test
+    void capacityAcceptsLargeNonnegativeWaitBudgets() throws InterruptedException {
+        var budget = new CapacityBudget(1, 0);
+        Duration large = Duration.ofSeconds(Long.MAX_VALUE);
+        try (var permit = budget.acquire(large)) {
+            assertEquals(1, budget.activeCount());
+        }
+        assertTrue(budget.awaitDrained(large));
+    }
+
+    @Test
     void capacityBudgetBoundsAndDrainsWithoutBackgroundThreads() throws Exception {
         CapacityBudget budget = new CapacityBudget(1, 1);
         CapacityBudget.Permit first = budget.tryAcquire().orElseThrow();

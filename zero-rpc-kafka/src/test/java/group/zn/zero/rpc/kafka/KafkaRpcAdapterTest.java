@@ -92,6 +92,41 @@ class KafkaRpcAdapterTest {
     /** 本地测试签名器，不用于生产。 */
     private static final SecurityMetadataAssertion ASSERTION = SecurityMetadataAssertion.digest(java.util.Arrays.copyOf(new byte[] {1, 2, 3}, 32));
 
+    /** 独占主题排空须跨过业务阶段，直到真实回复提交终结。 */
+    @Test void exclusiveRequestDrainWaitsForReplySubmission() {
+        var acknowledged = new CompletableFuture<Void>();
+        var sending = new AtomicInteger();
+        var gateway = new InMemoryKafkaRpcMessageGateway() {
+            @Override public CompletionStage<Void> send(final KafkaRpcMessage message) {
+                assertEquals("reply-caller", message.topic());
+                sending.incrementAndGet();
+                return acknowledged;
+            }
+        };
+        var business = new CompletableFuture<RpcResponse>();
+        var invoked = new AtomicInteger();
+        try (var provider = new KafkaRpcAdapter(settings("provider", "reply-provider"), gateway, timer.executor())) {
+            provider.enableExclusiveRequestDrain();
+            provider.securityMetadataVerifier(SecurityMetadataAssertion.verifier(ASSERTION));
+            provider.register("svc", "method", request -> { invoked.incrementAndGet(); return business; });
+            var request = requestWith(SecurityMetadataAssertion.signed(context(), "draining", ASSERTION), "original");
+            var codec = new KafkaRpcEnvelopeCodec();
+            gateway.emitRequest(codec.encodeRequest(request));
+            assertEquals(1, invoked.get());
+            var observation = provider.sealExclusiveRequests().toCompletableFuture();
+            assertTrue(observation.cancel(false));
+            var drained = provider.sealExclusiveRequests().toCompletableFuture();
+            assertFalse(drained.isDone());
+            gateway.emitRequest(codec.encodeRequest(requestWith(SecurityMetadataAssertion.signed(context(), "late-drain", ASSERTION), "late")));
+            assertEquals(1, invoked.get());
+            business.complete(new RpcResponse(request.correlationId(), request.traceId(), SystemErrorCode.OK, "ok", new byte[0]));
+            assertEquals(1, sending.get());
+            assertFalse(drained.isDone());
+            acknowledged.complete(null);
+            assertTrue(drained.isDone());
+        }
+    }
+
     /** Verifies tampered metadata and replayed assertions are rejected before handler execution. */
     @Test
     void tamperedAndReplayedMetadataAreRejected() {

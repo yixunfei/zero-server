@@ -21,6 +21,10 @@
 从 [CenterLogicApplication.java](../modular-composition/center-logic/src/main/java/group/zn/zero/examples/composition/CenterLogicApplication.java) 的 **runDemo / CenterRpc** 开始。保留完整示例或测试中的 imports、依赖和资源关闭逻辑。
 上述单模块坐标用于选择能力；复制整个场景时请同时参考它的 POM，按实际组合声明其他模块。
 
+用共享的服务契约构造客户端代理。异步接口的失败与超时通过返回阶段观察；把请求标识保留到调用完成，以便跨服务关联结果。
+
+实现入口见 [RpcClientFactory.java](../../zero-rpc/src/main/java/group/zn/zero/rpc/client/RpcClientFactory.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。独立 examples 首次运行前先执行 `mvn -B -ntp -DskipTests install` 安装当前框架依赖。
@@ -30,7 +34,5 @@ mvn -B -ntp -f examples/modular-composition/center-logic/pom.xml test exec:java
 ```
 
 契约注解和 RpcResult 属于 zero-rpc-common；绑定和调用端还需 zero-rpc。复制完整 POM 及 codec 注册。
-
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
 
 相关入口：[根示例索引](../README.md)、[模块图](../../docs/module-map.md)。

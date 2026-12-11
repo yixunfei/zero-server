@@ -37,6 +37,25 @@ import org.junit.jupiter.api.io.TempDir;
  * @author zn
  */
 class CsvConfigHotReloadFocusedTest {
+    /** 坏 UTF-8 不替换成 U+FFFD；失败保留原快照和版本，修正后可恢复。 */
+    @Test void malformedUtf8RetainsSnapshot() throws IOException {
+        Path source = write("encoding.csv", "id,name,price\n1,old,10\n");
+        var service = service(ConfigReloadObserver.noOp());
+        var table = service.register(definition(source));
+        service.start();
+        try {
+            var before = table.snapshot();
+            Files.write(source, new byte[]{'i', 'd', ',', 'n', 'a', 'm', 'e', ',', 'p', 'r', 'i', 'c', 'e', '\n',
+                '1', ',', (byte) 0xc3, ',', '1', '\n'});
+            var result = service.reloadAsync("items", request("bad-encoding")).toCompletableFuture().join();
+            assertEquals(ConfigReloadErrorCode.CSV_PARSE_FAILED, result.errorCode());
+            assertSame(before, table.snapshot());
+            Files.writeString(source, "id,name,price\n1,new,20\n");
+            assertTrue(service.reloadAsync("items", request("fixed-encoding")).toCompletableFuture().join().accepted());
+            assertEquals("new", table.find(1).orElseThrow().name());
+        } finally { service.stop(); }
+    }
+
     /** 未注入授权时默认拒绝，拒绝在文件解码和发布前发生并产生审计结果。 */
     @Test void reloadRequiresExplicitAuthorization() throws IOException {
         Path source = write("authorization.csv", "id,name,price\n1,old,10\n");
@@ -155,7 +174,8 @@ class CsvConfigHotReloadFocusedTest {
                 Set.of("id", "name", "price"),
                 Integer::valueOf,
                 CsvConfigHotReloadFocusedTest::decodeItem,
-                values -> List.of(new ConfigValidationIssue("price", "price must be positive"))));
+                values -> List.of(new ConfigValidationIssue("price", "price must be positive")),
+                ConfigCsvReadPolicy.defaults()));
 
         ZeroException failure = assertThrows(ZeroException.class, service::start);
         assertSame(ConfigReloadErrorCode.VALIDATION_FAILED, failure.errorCode());

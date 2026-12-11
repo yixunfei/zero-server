@@ -1,5 +1,7 @@
 # zeroServer 快速上手
 
+> 2026-10-18 产品方向说明：本页说明当前模板生成与运行方式。 项目主目标已转向[按游戏需求生成服务端原型](prototype/README.md)，新规格链路尚待实现；现有模板/示例通过不等于任意游戏需求已交付。
+
 适用版本：`0.1.2-SNAPSHOT`。先跑通业务，再选择基础设施。默认原型无外部中间件；当前能力和限制见[能力矩阵](capability-matrix.zh-CN.md)。
 
 ## 1. 准备环境
@@ -109,7 +111,7 @@ java scripts/NewLocalGame.java --template runtime --components kafka --projectNa
 
 默认只诊断配置，不连接 Kafka。将共享接口和各自业务放入工程，用 `RpcServiceBinder` 绑定服务，通过 `RpcRuntime.RPC_HANDLER_REGISTRY` / `RPC_TRANSPORT` 取得所选实现。两进程使用不同的 `client-id`、`consumer-group-id` 和 `reply-topic`，请求 topic 路由保持一致。
 
-静态部署不需要 Nacos；选择 `nacos` 后仍须显式注册实例和绑定 resolver。接线细节见[RPC 设计](rpc.zh-CN.md)与 [Kafka 使用指南](../zero-rpc-kafka/USER-GUIDE.zh-CN.md)。目前远程 RPC Adapter 为 Kafka，免 broker 的轻量双进程方案在[路线图](optimization-roadmap.zh-CN.md)中。
+静态部署不需要 Nacos；选择 `nacos` 后仍须显式注册实例和绑定 resolver。接线细节见[RPC 设计](rpc.zh-CN.md)与 [Kafka 使用指南](../zero-rpc-kafka/USER-GUIDE.zh-CN.md)。目前远程 RPC Adapter 为 Kafka，免 broker 的轻量双进程方案在[路线图](planning/prototype-roadmap.zh-CN.md)中。
 
 ## 5. 按需接入外部基础设施
 

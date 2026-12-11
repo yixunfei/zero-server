@@ -29,8 +29,8 @@
 mvn -B -ntp -f examples/rpg-tcp-generated/pom.xml clean test
 ```
 
-DSL 位于场景 src/main/protocol/RpgTcp.si；编辑 DSL 后重新生成，不手改 target/generated-sources。
+脚手架启动脚本在 generate-resources 阶段复制，离线构建需缓存模块 POM 声明的 Maven Resources Plugin。DSL 位于场景 src/main/protocol/RpgTcp.si；编辑 DSL 后重新生成，不手改 target/generated-sources。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-codegen.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-codegen.md)。

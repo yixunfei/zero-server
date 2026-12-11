@@ -16,7 +16,12 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Explicit actor bindings and lazy local providers. */
+/**
+ * Explicit actor bindings and lazy local providers.
+ *
+ * <p>通过 ActorRuntime.module(config) 把邮箱与调度预算接入组合根。
+ * 业务通过 ACTOR_SCHEDULER 取得装配实例，在同一运行时内共享调度器。</p>
+ */
 public final class ActorRuntime {
     public static final ComponentKey<ActorScheduler> ACTOR_SCHEDULER = ComponentKey.single(
             StandardRuntimeCapabilityModel.ACTOR_SCHEDULER, ActorScheduler.class);
