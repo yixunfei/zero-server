@@ -10,12 +10,17 @@ import group.zn.zero.rpc.spi.RpcHandler;
 import group.zn.zero.rpc.spi.RpcHandlerRegistry;
 import group.zn.zero.rpc.spi.RpcRoute;
 import group.zn.zero.rpc.spi.RpcTransport;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /**
  * 本地内存 RPC 传输实现。
@@ -64,18 +69,7 @@ public final class InMemoryRpcTransport implements RpcTransport, RpcHandlerRegis
      */
     @Override
     public CompletionStage<RpcResponse> request(final RpcRequest request) {
-        RpcRequest current = validate(request);
-        RpcHandler handler = requestHandlers.get(new RpcRoute(current.serviceName(), current.methodName()));
-        if (handler == null) {
-            return failedFuture(RpcErrorCode.SERVICE_NOT_FOUND,
-                    "rpc handler not found: " + current.serviceName() + "#" + current.methodName());
-        }
-        try {
-            CompletionStage<RpcResponse> stage = Objects.requireNonNull(handler.handle(current), "handlerStage");
-            return stage.thenApply(response -> validateResponse(current, response));
-        } catch (RuntimeException ex) {
-            return failedFuture(RpcErrorCode.HANDLER_FAILED, ex.getMessage(), ex);
-        }
+        return dispatch(request, RpcMode.REQUEST_RESPONSE, response -> validateResponse(request, response));
     }
 
     /**
@@ -87,7 +81,12 @@ public final class InMemoryRpcTransport implements RpcTransport, RpcHandlerRegis
      */
     @Override
     public CompletionStage<Void> oneway(final RpcRequest request) {
-        RpcRequest current = validate(request);
+        return dispatch(request, RpcMode.ONEWAY, ignored -> null);
+    }
+
+    private <T> CompletionStage<T> dispatch(final RpcRequest request, final RpcMode mode,
+            final Function<RpcResponse, T> decode) {
+        RpcRequest current = validate(request, mode);
         RpcHandler handler = requestHandlers.get(new RpcRoute(current.serviceName(), current.methodName()));
         if (handler == null) {
             return failedFuture(RpcErrorCode.SERVICE_NOT_FOUND,
@@ -95,7 +94,22 @@ public final class InMemoryRpcTransport implements RpcTransport, RpcHandlerRegis
         }
         try {
             CompletionStage<RpcResponse> stage = Objects.requireNonNull(handler.handle(current), "handlerStage");
-            return stage.thenApply(ignored -> null);
+            // 超时和取消只作用于调用方观察，不结束 handler 拥有的实际业务。
+            CompletableFuture<RpcResponse> observation = stage.toCompletableFuture().copy();
+            long remaining = TimeUnit.NANOSECONDS.convert(Duration.between(Instant.now(), current.timeoutAt()));
+            observation.orTimeout(Math.max(0L, remaining), TimeUnit.NANOSECONDS);
+            CompletableFuture<T> result = observation.handle((response, failure) -> {
+                if (failure instanceof TimeoutException || !current.timeoutAt().isAfter(Instant.now())) {
+                    throw ZeroException.of(RpcErrorCode.REQUEST_TIMEOUT, "rpc response deadline exceeded", null);
+                }
+                if (failure instanceof CompletionException completion) throw completion;
+                if (failure != null) throw new CompletionException(failure);
+                return decode.apply(response);
+            });
+            result.whenComplete((value, failure) -> {
+                if (result.isCancelled()) observation.cancel(false);
+            });
+            return result;
         } catch (RuntimeException ex) {
             return failedFuture(RpcErrorCode.HANDLER_FAILED, ex.getMessage(), ex);
         }
@@ -156,10 +170,13 @@ public final class InMemoryRpcTransport implements RpcTransport, RpcHandlerRegis
         return available;
     }
 
-    private RpcRequest validate(final RpcRequest request) {
+    private RpcRequest validate(final RpcRequest request, final RpcMode mode) {
         RpcRequest current = Objects.requireNonNull(request, "request");
         if (!available) {
             throw ZeroException.of(RpcErrorCode.TRANSPORT_UNAVAILABLE, "rpc transport is unavailable", null);
+        }
+        if (current.mode() != mode) {
+            throw ZeroException.of(RpcErrorCode.INVALID_REQUEST, "rpc mode mismatch: " + current.mode(), null);
         }
         Instant timeoutAt = current.timeoutAt();
         if (!timeoutAt.isAfter(Instant.now())) {

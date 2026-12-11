@@ -13,7 +13,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
@@ -26,6 +25,7 @@ import java.util.concurrent.atomic.LongAdder;
  * {@code maxConcurrentLoads} 信号量限制；许可耗尽时对全新键立即抛出
  * {@link CacheErrorCode#BACKPRESSURE_REJECTED}，不排队等待。这是有意的快速失败设计，
  * 与 {@link CacheLoadCoordinator} 语义一致，调用方应按限流信号处理。
+ * 等待超时或取消会移除等待组，实际加载完成后才归还许可。
  *
  * @param <K> 缓存键类型。
  * @param <V> 缓存值类型。
@@ -199,43 +199,38 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
             loading.put(key, future);
         }
         CompletableFuture<Optional<V>> boundedLoad = new CompletableFuture<>();
-        AtomicBoolean permitReleased = new AtomicBoolean();
+        CompletableFuture<Optional<V>> actualLoad = new CompletableFuture<>();
         future.whenComplete((ignored, failure) -> {
             if (future.isCancelled()) {
-                releaseLoadPermit(permitReleased);
                 loading.remove(key, future);
                 boundedLoad.cancel(false);
             }
         });
-        try {
-            boundedLoad.orTimeout(policy.loadTimeout().toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)
-                    .whenComplete((loaded, throwable) -> {
-                try {
-                    if (throwable != null) {
-                        completeLoadFailure(future, key, throwable, permitReleased);
-                        return;
-                    }
-                    Optional<V> value = Objects.requireNonNull(loaded, "loaded");
-                    storeLoadedValue(key, value, future);
-                    loadCount.increment();
-                    loading.remove(key, future);
-                    releaseLoadPermit(permitReleased);
-                    future.complete(value);
-                } catch (RuntimeException | Error ex) {
-                    completeLoadFailure(future, key, ex, permitReleased);
-                }
-            });
-            loader.load(key).whenComplete((loaded, failure) -> {
-                if (failure == null) {
-                    boundedLoad.complete(loaded);
-                } else {
-                    boundedLoad.completeExceptionally(failure);
-                }
-            });
-        } catch (RuntimeException | Error ex) {
-            boundedLoad.completeExceptionally(ex);
-        }
+        boundedLoad.orTimeout(policy.loadTimeout().toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)
+                .whenComplete((loaded, failure) -> finishObservation(key, future, loaded, failure));
+        actualLoad.whenComplete((loaded, failure) -> {
+            loadPermits.release();
+            CacheLoadCoordinator.relay(boundedLoad, loaded, failure);
+        });
+        CacheLoadCoordinator.startActual(() -> loader.load(key), actualLoad, boundedLoad);
         return future;
+    }
+
+    private void finishObservation(final K key, final CompletableFuture<Optional<V>> future,
+            final Optional<V> loaded, final Throwable failure) {
+        if (failure != null) {
+            completeLoadFailure(future, key, failure);
+            return;
+        }
+        try {
+            Optional<V> value = Objects.requireNonNull(loaded, "loaded");
+            storeLoadedValue(key, value, future);
+            loadCount.increment();
+            loading.remove(key, future);
+            future.complete(value);
+        } catch (RuntimeException | Error error) {
+            completeLoadFailure(future, key, error);
+        }
     }
 
     /**
@@ -362,7 +357,7 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
     private void storeLoadedValue(final K key, final Optional<V> value,
             final CompletableFuture<Optional<V>> owner) {
         updateEntry(key, previous -> {
-            if (loading.get(key) != owner || previous != null && !previous.expired(Instant.now())) {
+            if (loading.get(key) != owner || owner.isCancelled() || previous != null && !previous.expired(Instant.now())) {
                 return previous;
             }
             return value
@@ -416,19 +411,13 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
     }
 
     private void completeLoadFailure(final CompletableFuture<Optional<V>> loadFuture, final K key,
-            final Throwable throwable, final AtomicBoolean permitReleased) {
+            final Throwable throwable) {
         loading.remove(key, loadFuture);
         loadFailureCount.increment();
-        releaseLoadPermit(permitReleased);
         loadFuture.completeExceptionally(ZeroException.of(
                 CacheErrorCode.LOADER_FAILED,
-                "cache loader failed for key=" + key,
+                CacheErrorCode.LOADER_FAILED.message(),
                 throwable));
-    }
-
-    /** 在发布结果前回收许可，完成回调发起的下一次加载不会被已经结束的工作拒绝。 */
-    private void releaseLoadPermit(final AtomicBoolean released) {
-        if (released.compareAndSet(false, true)) loadPermits.release();
     }
 
     private long nextVersion(final CacheEntry<V> previous) {

@@ -22,6 +22,9 @@ import java.util.function.Supplier;
 /**
  * 无 Docker、无外部连接的 Local Starter 薄入口。
  *
+ * <p>LocalRuntime.create 适合启动本地组合；需要控制能力集合时使用 minimalBuilder。
+ * 业务消费返回运行时中的组件，并在场景结束时关闭运行时。</p>
+ *
  * @author zn
  */
 public final class LocalRuntime {

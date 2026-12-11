@@ -20,6 +20,8 @@ import java.util.Set;
 /**
  * 协议代码生成工具命令行入口。
  *
+ * <p>在自动构建中显式传入协议输入、包名和生成目录，使同一份协议定义可以重复生成。</p>
+ *
  * @author zn
  */
 public final class ProtocolCodegenCli {

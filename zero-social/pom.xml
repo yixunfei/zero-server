@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>group.zn.zero</groupId>
+        <artifactId>zero-parent</artifactId>
+        <version>0.1.2-SNAPSHOT</version>
+        <relativePath>../zero-parent/pom.xml</relativePath>
+    </parent>
+    <artifactId>zero-social</artifactId>
+    <name>zeroServer Social</name>
+    <description>独立的有界频道聊天和好友关系；不依赖房间、网络或存储供应商。</description>
+    <dependencies>
+        <dependency>
+            <groupId>group.zn.zero</groupId>
+            <artifactId>zero-core</artifactId>
+        </dependency>
+    </dependencies>
+</project>

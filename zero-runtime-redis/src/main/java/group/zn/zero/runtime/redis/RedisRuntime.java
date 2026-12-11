@@ -8,7 +8,11 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Redis data/cache integration shares one managed client and has no dependency on other drivers. */
+/**
+ * Redis data/cache integration shares one managed client and has no dependency on other drivers.
+ *
+ * <p>在同一生产组合中安装 RedisRuntime.module，让缓存与仓库共享受管客户端；缓存值编码需与读端匹配，关闭时遵守运行时资源顺序。</p>
+ */
 public final class RedisRuntime {
     private RedisRuntime() {
     }

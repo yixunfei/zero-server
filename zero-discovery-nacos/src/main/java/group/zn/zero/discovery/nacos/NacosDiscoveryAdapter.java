@@ -22,7 +22,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Map;
@@ -94,11 +93,11 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
      */
     private volatile NamingService namingService;
 
-    /** SDK 回调只排队，生命周期锁释放后再执行用户代码。 */
-    private final ConcurrentLinkedQueue<Runnable> notifications = new ConcurrentLinkedQueue<>();
+    /** First close failure stays observable even when a later explicit stop finishes cleanup. */
+    private volatile ZeroException stopFailure;
 
-    /** 通知单消费者标记。 */
-    private final AtomicBoolean drainingNotifications = new AtomicBoolean();
+    /** SDK 回调只排队，生命周期锁释放后再执行用户代码。 */
+    private final NacosNotificationDispatcher notifications;
 
     /** SDK 操作计数；增减和等待在实例短锁内，SDK 调用在锁外。 */
     private volatile int sdkOperationDepth;
@@ -135,6 +134,24 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
         this.settings = Objects.requireNonNull(settings, "settings");
         this.namingServiceFactory = Objects.requireNonNull(namingServiceFactory, "namingServiceFactory");
         this.lookupCacheTtlNanos = parseLookupCacheTtl(settings.extraProperties());
+        this.notifications = new NacosNotificationDispatcher(settings.notificationCapacity());
+    }
+
+    /** @return Latest pending snapshots/local events, excluding the currently executing callback. */
+    public int pendingNotifications() { return notifications.pending(); }
+
+    /** @return Reserved subscription/local notification ownership, including actual execution. */
+    public int reservedNotifications() { return notifications.reserved(); }
+
+    /** @return Superseded pending SDK snapshots; local registration event types are never coalesced. */
+    public long coalescedNotifications() { return notifications.coalesced(); }
+
+    /** A failed stop must release the old SDK before a new client can replace it. */
+    @Override protected void beforeStartRequest() {
+        if (namingService != null && state() != LifecycleState.RUNNING && state() != LifecycleState.STARTING) {
+            throw ZeroException.of(DiscoveryErrorCode.REGISTRY_UNAVAILABLE, "previous Nacos client still owns resources", null);
+        }
+        if (state() == LifecycleState.NEW || state() == LifecycleState.STOPPED || state() == LifecycleState.FAILED) stopFailure = null;
     }
 
     /**
@@ -192,10 +209,10 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
     @Override
     public void register(final ServiceInstance instance) {
         ServiceInstance checked = Objects.requireNonNull(instance, "instance");
-        withClient(current -> {
+        withNotification((current, notification) -> {
             registerInstance(current, checked);
             notifySnapshot(ServiceEventType.REGISTERED, checked.serviceName(), checked.groupName(),
-                    List.of(checked.clusterName()), current);
+                    List.of(checked.clusterName()), current, notification);
             return null;
         });
     }
@@ -224,7 +241,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                 Objects.requireNonNull(serviceName, "serviceName"),
                 Objects.requireNonNull(groupName, "groupName"),
                 Objects.requireNonNull(instanceId, "instanceId"));
-        withClient(current -> {
+        withNotification((current, notification) -> {
             ServiceInstance removed = registeredInstances.get(key);
             if (removed == null) {
                 throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND,
@@ -237,7 +254,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             registeredInstances.remove(key, removed);
             invalidateLookupCache();
             notifySnapshot(ServiceEventType.UNREGISTERED, removed.serviceName(), removed.groupName(),
-                    List.of(removed.clusterName()), current);
+                    List.of(removed.clusterName()), current, notification);
             return null;
         });
     }
@@ -272,7 +289,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                 Objects.requireNonNull(serviceName, "serviceName"),
                 Objects.requireNonNull(groupName, "groupName"),
                 Objects.requireNonNull(instanceId, "instanceId"));
-        withClient(client -> {
+        withNotification((client, notification) -> {
             ServiceInstance current = registeredInstances.get(key);
             if (current == null) {
                 throw ZeroException.of(DiscoveryErrorCode.INSTANCE_NOT_FOUND,
@@ -291,7 +308,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             }
             invalidateLookupCache();
             notifySnapshot(ServiceEventType.HEALTH_CHANGED, serviceName, groupName,
-                    List.of(updated.clusterName()), client);
+                    List.of(updated.clusterName()), client, notification);
             return null;
         });
     }
@@ -330,7 +347,8 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
      * @param listener 监听器；不可为空。
      */
     @Override
-    public void addListener(final ServiceDiscoveryListener listener) {
+    public synchronized void addListener(final ServiceDiscoveryListener listener) {
+        if (listeners.size() >= settings.notificationCapacity()) throw NacosNotificationDispatcher.overloaded();
         listeners.add(Objects.requireNonNull(listener, "listener"));
     }
 
@@ -357,12 +375,16 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                 return subscription;
             } catch (RuntimeException | Error failure) {
                 subscription.closed.set(true);
+                boolean cleaned = false;
                 try {
                     current.unsubscribe(checkedQuery.serviceName(), checkedQuery.groupName(), checkedQuery.clusters(),
                             subscription.eventListener());
+                    cleaned = true;
                 } catch (NacosException | RuntimeException | Error cleanupFailure) {
                     addSuppressedIfDistinct(failure, cleanupFailure);
                 }
+                if (cleaned) subscription.notification.close();
+                else subscriptions.add(subscription);
                 throw failure;
             }
         });
@@ -405,9 +427,19 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
      */
     @Override
     protected void doStop() {
+        try { stopOwnedResources(); }
+        catch (RuntimeException | Error failure) {
+            if (stopFailure == null) stopFailure = cleanupError("Nacos stop failed", failure);
+            throw stopFailure;
+        }
+        if (stopFailure != null) throw stopFailure;
+    }
+
+    private void stopOwnedResources() {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settings.requestTimeoutMillis());
         NamingService current;
         synchronized (this) {
-            awaitSdkOperations();
+            awaitSdkOperations(deadline);
             current = namingService;
             if (current == null) {
                 return;
@@ -415,6 +447,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             sdkOperationDepth++;
         }
         try {
+            notifications.awaitIdle(deadline);
             ZeroException firstFailure = null;
             for (NacosSubscription subscription : List.copyOf(subscriptions)) {
                 try {
@@ -440,21 +473,25 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                             cleanupError("deregister Nacos instance during stop failed: " + instance.serviceName(), ex));
                 }
             }
-            registeredInstances.clear();
             invalidateLookupCache();
+            boolean shutdown = false;
             try {
                 current.shutDown();
+                shutdown = true;
             } catch (NacosException ex) {
                 firstFailure = appendFailure(firstFailure, nacosError("shutdown Nacos naming service failed", ex));
             } catch (RuntimeException | Error ex) {
                 firstFailure = appendFailure(firstFailure, cleanupError("shutdown Nacos naming service failed", ex));
             } finally {
-                namingService = null;
-                for (NacosSubscription subscription : subscriptions) {
-                    subscription.closed.set(true);
+                if (shutdown) {
+                    namingService = null;
+                    registeredInstances.clear();
+                    for (NacosSubscription subscription : subscriptions) {
+                        subscription.closed.set(true);
+                    }
+                    subscriptions.clear();
+                    notifications.clear();
                 }
-                subscriptions.clear();
-                notifications.clear();
             }
             if (firstFailure != null) {
                 throw firstFailure;
@@ -479,10 +516,8 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
      * <p>调用方必须持实例锁；{@link Object#wait(long)} 会释放该锁。超时后不关闭仍被使用的
      * client，避免与迟到 SDK 调用并发访问同一资源。</p>
      */
-    private void awaitSdkOperations() {
+    private void awaitSdkOperations(final long deadline) {
         boolean interrupted = false;
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
-                settings.requestTimeoutMillis());
         while (sdkOperationDepth != 0) {
             long remainingNanos = deadline - System.nanoTime();
             if (remainingNanos <= 0L) {
@@ -554,6 +589,15 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
         }
     }
 
+    /** Reserve before an SDK write; failure after the write retains its original outcome semantics. */
+    private <T> T withNotification(final java.util.function.BiFunction<NamingService, NacosNotificationDispatcher.Slot, T> operation) {
+        return withClient(current -> {
+            var notification = notifications.reserve(true);
+            try { return operation.apply(current, notification); }
+            catch (RuntimeException | Error failure) { notification.close(); throw failure; }
+        });
+    }
+
     /** 短期缓存 lookup 结果；缓存只用于读路径，事件通知始终直接查询 SDK。 */
     private List<ServiceInstance> lookupCached(
             final NamingService current,
@@ -591,29 +635,19 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
     }
 
     /** 排队事件；生命周期锁内或 SDK 操作期间不执行用户代码。 */
-    private void enqueueNotification(final Runnable notification) {
-        notifications.add(notification);
+    private void enqueueNotification(final NacosNotificationDispatcher.Slot slot, final Runnable notification) {
+        slot.submit(notification);
+        drainNotifications();
+    }
+
+    private void enqueueSnapshot(final NacosNotificationDispatcher.Slot slot, final long sequence, final Runnable notification) {
+        slot.submitSnapshot(sequence, notification);
         drainNotifications();
     }
 
     /** 单消费者顺序投递通知，监听器重入产生的通知继续排队。 */
     private void drainNotifications() {
-        if (Thread.holdsLock(this) || sdkOperationDepth != 0) {
-            return;
-        }
-        do {
-            if (!drainingNotifications.compareAndSet(false, true)) {
-                return;
-            }
-            try {
-                Runnable notification;
-                while (sdkOperationDepth == 0 && (notification = notifications.poll()) != null) {
-                    notification.run();
-                }
-            } finally {
-                drainingNotifications.set(false);
-            }
-        } while (sdkOperationDepth == 0 && !notifications.isEmpty());
+        notifications.drain(() -> !Thread.holdsLock(this) && sdkOperationDepth == 0 && running());
     }
 
     private Instance toNacosInstance(final ServiceInstance instance) {
@@ -688,11 +722,12 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             final String serviceName,
             final String groupName,
             final List<String> clusters,
-            final NamingService owner) {
+            final NamingService owner,
+            final NacosNotificationDispatcher.Slot notification) {
         ServiceQuery query = new ServiceQuery(serviceName, groupName, clusters, false, true);
         ServiceEvent event = new ServiceEvent(type, serviceName, groupName, clusters,
                 lookupFromClient(owner, query), Instant.now());
-        enqueueNotification(() -> {
+        enqueueNotification(notification, () -> {
             if (!running() || namingService != owner) {
                 return;
             }
@@ -751,10 +786,12 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
         try {
             created.shutDown();
         } catch (NacosException ex) {
+            namingService = created;
             addSuppressedIfDistinct(
                     primaryFailure,
                     nacosError("shutdown Nacos naming service after start failure failed", ex));
         } catch (RuntimeException | Error ex) {
+            namingService = created;
             addSuppressedIfDistinct(
                     primaryFailure,
                     cleanupError("shutdown Nacos naming service after start failure failed", ex));
@@ -847,6 +884,12 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
          */
         private final ServiceDiscoveryListener listener;
 
+        /** One retained latest snapshot for this subscription, reserved before SDK subscribe. */
+        private final NacosNotificationDispatcher.Slot notification;
+
+        /** Local callback admission order, not an authoritative registry version. */
+        private final java.util.concurrent.atomic.AtomicLong receivedSnapshots = new java.util.concurrent.atomic.AtomicLong();
+
         /**
          * Nacos SDK 事件监听器。
          */
@@ -870,6 +913,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             this.ownerClient = ownerClient;
             this.query = query;
             this.listener = listener;
+            this.notification = notifications.reserve(false);
             this.eventListener = this::onNacosEvent;
         }
 
@@ -891,6 +935,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             if (!active() || !(event instanceof NamingEvent namingEvent)) {
                 return;
             }
+            long sequence = receivedSnapshots.incrementAndGet();
             // 服务端推送时清除该服务的 lookup 缓存，避免故障转移后流量打到已下线实例。
             // 只清匹配该服务的条目，不影响其它服务的缓存。
             synchronized (lookupMonitor) {
@@ -906,7 +951,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                     query.clusters(),
                     instances,
                     Instant.now());
-            enqueueNotification(() -> {
+            enqueueSnapshot(notification, sequence, () -> {
                 if (!active()) {
                     return;
                 }
@@ -940,6 +985,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                 if (current != ownerClient || current == null) {
                     closed.set(true);
                     subscriptions.remove(this);
+                    notification.close();
                     return;
                 }
                 sdkOperationDepth++;
@@ -964,6 +1010,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
             if (current != ownerClient) {
                 closed.set(true);
                 subscriptions.remove(this);
+                notification.close();
                 return;
             }
             if (!closed.compareAndSet(false, true)) {
@@ -981,6 +1028,7 @@ public final class NacosDiscoveryAdapter extends AbstractLifecycle implements Se
                 throw ex;
             }
             subscriptions.remove(this);
+            notification.close();
         }
     }
 

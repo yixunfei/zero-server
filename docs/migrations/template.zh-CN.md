@@ -113,7 +113,7 @@ zero-migration-guide-template=template|sections=9|breakingChanges=true|rollback=
 5. 若使用 Kafka TLS/SASL，把公共安全属性通过 `kafkaClientProperties(...)` 白名单传入，不在文档、命令历史或源码中展开实际 secret。
 6. 把“重启同一 runtime”的控制流改为每次重新 build；确保旧 runtime 始终进入 stop/close，并按真实 ErrorCode/phase/state 处理失败。
 7. 先验证全部 Adapter disabled 的 local 默认路径，再验证逐槽位的缺配置/非法 selector fail-fast、startup health、预算耗尽、逆序回滚和关闭重试。
-8. 只有任务 VERIFY 已按 `M:\docker_space` 规则记录真实容器、端口、数据目录、ignored 凭据来源和清理方式后，才可显式运行 `mvn -Pexternal-tests verify`；Docker 不进入 CI。
+8. 只有任务 VERIFY 已按 `L:\docker_space` 规则记录真实容器、端口、数据目录、ignored 凭据来源和清理方式后，才可显式运行 `mvn -Pexternal-tests verify`；Docker 不进入 CI。
 
 PAF1 的预算是驱动原生 timeout 与阶段前累计检查，不是硬 wall-clock 取消保证。迁移验收不得把“期望预算”写成第三方驱动无视 timeout/interrupt 时仍可强制截止的 SLA。
 

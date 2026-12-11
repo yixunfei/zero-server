@@ -60,14 +60,22 @@ public final class PeriodicAsyncTask extends AbstractLifecycle {
         }
     }
 
-    /** 取消准入后等待在途任务，超时/中断明确失败；仅管理线程调用。 */
-    @Override protected void doStop() {
-        CompletableFuture<Void> pending;
+    /**
+     * 停止新tick并返回实际任务结束屏障，不等待、不取消已经开始的IO。
+     * 组合根可先停止全部任务，再在同一原始关闭截止内等待；仍须最终stop完成生命周期。
+     * @return 不可修改底层工作状态的观察阶段；线程安全、幂等，不代表任务执行成功。
+     */
+    public CompletionStage<Void> quiesce() {
         synchronized (guard) {
             stopping = true;
             if (handle != null) handle.cancel(false);
-            pending = running;
+            return running.minimalCompletionStage();
         }
+    }
+
+    /** 取消准入后等待在途任务，超时/中断明确失败；仅管理线程调用。 */
+    @Override protected void doStop() {
+        var pending = quiesce().toCompletableFuture();
         try { pending.get(executors.closeTimeout().toNanos(), TimeUnit.NANOSECONDS); }
         catch (InterruptedException failure) {
             Thread.currentThread().interrupt(); throw ZeroException.of(SystemErrorCode.SYSTEM_ERROR, "maintenance stop interrupted", failure);

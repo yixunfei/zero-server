@@ -4,6 +4,7 @@ import group.zn.zero.cache.CacheErrorCode;
 import group.zn.zero.core.error.ZeroException;
 import java.util.Objects;
 import redis.clients.jedis.RedisClient;
+import redis.clients.jedis.UnifiedJedis;
 
 /**
  * Redis 缓存适配器健康检查。
@@ -18,7 +19,7 @@ public final class RedisCacheHealthCheck {
     /**
      * Redis client。
      */
-    private final RedisClient client;
+    private final UnifiedJedis client;
 
     /**
      * 创建 Redis 缓存健康检查。
@@ -27,6 +28,11 @@ public final class RedisCacheHealthCheck {
      * @throws NullPointerException 当 Redis client 为空时抛出。
      */
     public RedisCacheHealthCheck(final RedisClient client) {
+        this((UnifiedJedis) client);
+    }
+
+    /** 使用已选驱动连接探测节点；客户端及关闭责任仍由组合根持有。 */
+    public RedisCacheHealthCheck(final UnifiedJedis client) {
         this.client = Objects.requireNonNull(client, "client");
     }
 

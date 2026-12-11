@@ -53,7 +53,7 @@ final class BuildResourceLedger {
                         "component=" + entry.owner);
                 if (primary == null) {
                     primary = safeFailure;
-                } else {
+                } else if (primary != safeFailure) {
                     primary.addSuppressed(safeFailure);
                 }
             }

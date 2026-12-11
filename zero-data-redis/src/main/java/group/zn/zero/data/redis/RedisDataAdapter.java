@@ -18,6 +18,9 @@ import redis.clients.jedis.RedisClient;
 /**
  * Redis 数据适配器。
  *
+ * <p>把业务的数据键策略与缓存键策略分别配置。
+ * repositoryFactory 接受 RedisClient 和 IO 执行器，多个仓库共享客户端时应在所有仓库结束后统一关闭。</p>
+ *
  * @author zn
  */
 public final class RedisDataAdapter extends AbstractRepositoryAdapter {

@@ -15,6 +15,8 @@ import group.zn.zero.discovery.nacos.NacosHealthUpdateMode;
 import group.zn.zero.discovery.ServiceDiscoveryConstants;
 import group.zn.zero.discovery.ServiceInstance;
 import group.zn.zero.game.GameActorGateway;
+import group.zn.zero.game.ManagedGameActorGateway;
+import group.zn.zero.runtime.bootstrap.ZeroRuntimeExecutors;
 import group.zn.zero.game.GameRequestContext;
 import group.zn.zero.protocol.buffer.ZeroReader;
 import group.zn.zero.protocol.buffer.ZeroWriter;
@@ -44,7 +46,6 @@ import java.util.UUID;
 import group.zn.zero.security.SecurityContext;
 import group.zn.zero.security.SecurityContextBridge;
 import group.zn.zero.security.SecurityMetadataAssertion;
-import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -109,15 +110,30 @@ public class KafkaNacosRemoteActorGatewayExternalIT {
      */
     @Test
     void kafkaAndNacosShouldDeliverRemoteActorMessageAcrossJvm() throws Exception {
+        exerciseGateway(false);
+    }
+
+    /** 真实发现与 Kafka 验证受管 IO 入口的身份传播、失败准入及关闭边界。 */
+    @Test void managedGatewayShouldDeliverAcrossJvm() throws Exception {
+        exerciseGateway(true);
+    }
+
+    private void exerciseGateway(final boolean managed) throws Exception {
         assertTrue(Boolean.getBoolean(EXTERNAL_TESTS_ENABLED), "external-tests profile must be enabled");
         String kafkaBootstrap = kafkaBootstrapServers();
         String nacosServerAddr = nacosServerAddr();
         String suffix = UUID.randomUUID().toString().replace("-", "");
+        ActorExternalSettings.prepareTopics(kafkaBootstrap, java.util.List.of(
+                new KafkaRpcTopicResolver(topicPrefix(suffix)).requestTopic(serviceName(suffix)),
+                "reply-caller-" + suffix, "reply-provider-" + suffix));
         Path workDir = Files.createTempDirectory("zero-s4b04-actor-");
         Process provider = startProviderProcess(kafkaBootstrap, nacosServerAddr, suffix, workDir);
         try {
-            await(() -> Files.exists(workDir.resolve(READY_FILE)));
-            callRemoteActor(kafkaBootstrap, nacosServerAddr, suffix, workDir);
+            await(() -> {
+                assertTrue(provider.isAlive(), "provider exited before ready");
+                return Files.exists(workDir.resolve(READY_FILE));
+            });
+            callRemoteActor(kafkaBootstrap, nacosServerAddr, suffix, workDir, managed);
             await(() -> Files.exists(workDir.resolve(HANDLED_FILE)));
             assertEquals(
                     "10086:touch-" + suffix + ":trace-s4b04-" + suffix,
@@ -147,7 +163,7 @@ public class KafkaNacosRemoteActorGatewayExternalIT {
             final String kafkaBootstrap,
             final String nacosServerAddr,
             final String suffix,
-            final Path workDir) throws Exception {
+            final Path workDir, final boolean managed) throws Exception {
         String serviceName = serviceName(suffix);
         String replyTopic = "reply-caller-" + suffix;
         KafkaRpcAdapter caller = null;
@@ -171,21 +187,7 @@ public class KafkaNacosRemoteActorGatewayExternalIT {
                 }
             });
             RpcCodecRegistry codecRegistry = codecRegistry();
-            GameActorGateway gateway = new GameActorGateway(
-                    new LocalActorScheduler(),
-                    new RpcActorRouteResolver(
-                            serviceResolver,
-                            ignored -> ServiceDiscoveryRpcServiceResolver.kafkaQuery(serviceName, 1),
-                            RpcRemoteActorGateway.DEFAULT_METHOD_NAME),
-                    new RpcRemoteActorGateway(caller, new RpcActorMessageCodec(codecRegistry), securityAssertion()),
-                    ActorDispatchOptions.defaults().withReplyTopic(replyTopic));
-            SecurityContext context = actorSecurityContext(suffix);
-            SecurityContextBridge.with(context, () -> gateway.dispatch(
-                            GameRequestContext.client("trace-s4b04-" + suffix),
-                            LaneKey.scene("scene-" + suffix),
-                            new RemoteActorTouchCommand(10086L, "touch-" + suffix)))
-                    .toCompletableFuture()
-                    .get();
+            callGateway(caller, serviceResolver, codecRegistry, serviceName, replyTopic, suffix, managed);
         } finally {
             if (discovery != null && discovery.running()) {
                 discovery.stop();
@@ -196,6 +198,48 @@ public class KafkaNacosRemoteActorGatewayExternalIT {
             if (!Files.exists(workDir.resolve(STOP_FILE))) {
                 Files.writeString(workDir.resolve("caller.done"), "done");
             }
+        }
+    }
+
+    private void callGateway(final KafkaRpcAdapter caller, final ServiceDiscoveryRpcServiceResolver serviceResolver,
+            final RpcCodecRegistry codecs, final String serviceName, final String replyTopic,
+            final String suffix, final boolean managed) throws Exception {
+        var scheduler = new LocalActorScheduler();
+        var resolver = new RpcActorRouteResolver(serviceResolver,
+                ignored -> ServiceDiscoveryRpcServiceResolver.kafkaQuery(serviceName, 1),
+                RpcRemoteActorGateway.DEFAULT_METHOD_NAME);
+        var remote = new RpcRemoteActorGateway(caller, new RpcActorMessageCodec(codecs), securityAssertion());
+        var options = ActorDispatchOptions.defaults().withReplyTopic(replyTopic);
+        var context = GameRequestContext.client("trace-s4b04-" + suffix);
+        var lane = LaneKey.scene("scene-" + suffix);
+        var command = new RemoteActorTouchCommand(10086L, "touch-" + suffix);
+        if (!managed) {
+            var gateway = new GameActorGateway(scheduler, resolver, remote, options);
+            SecurityContextBridge.with(actorSecurityContext(suffix), () -> gateway.dispatch(context, lane, command))
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS);
+            return;
+        }
+        try (var executors = ZeroRuntimeExecutors.remoteIo("external-actor");
+                var gateway = new ManagedGameActorGateway(scheduler, resolver, remote, options,
+                        executors.remoteIoExecutor(), 8)) {
+            SecurityContextBridge.with(actorSecurityContext(suffix), () -> gateway.dispatch(context, lane, command))
+                    .toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertTrue(SecurityContextBridge.current().isEmpty());
+            var missing = new RpcActorRouteResolver(serviceResolver,
+                    ignored -> ServiceDiscoveryRpcServiceResolver.kafkaQuery(serviceName + ".missing", 1),
+                    RpcRemoteActorGateway.DEFAULT_METHOD_NAME);
+            try (var absentGateway = new ManagedGameActorGateway(scheduler, missing, remote, options,
+                    executors.remoteIoExecutor(), 1)) {
+                var failure = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> absentGateway.dispatch(context, lane, command).toCompletableFuture().get(10, TimeUnit.SECONDS));
+                assertEquals(group.zn.zero.rpc.error.RpcErrorCode.SERVICE_NOT_FOUND,
+                        ((ZeroException) failure.getCause()).errorCode());
+            }
+            gateway.close();
+            var closed = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> gateway.dispatch(context, lane, command).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(group.zn.zero.actor.error.ActorErrorCode.SCHEDULER_CLOSED,
+                    ((ZeroException) closed.getCause()).errorCode());
         }
     }
 
@@ -316,16 +360,16 @@ public class KafkaNacosRemoteActorGatewayExternalIT {
                 128,
                 Duration.ofMillis(100),
                 Duration.ofSeconds(5),
-                Map.of(),
-                Map.of(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest"));
+                ActorExternalSettings.kafka(clientId, false),
+                ActorExternalSettings.kafka(clientId, true));
     }
 
     private static NacosDiscoveryAdapter nacos(final String serverAddr) {
         return new NacosDiscoveryAdapter(new NacosDiscoverySettings(
                 serverAddr,
                 NacosDiscoverySettings.DEFAULT_NAMESPACE,
-                "",
-                "",
+                System.getenv().getOrDefault("ZERO_ACTOR_TEST_NACOS_USERNAME", ""),
+                System.getenv().getOrDefault("ZERO_ACTOR_TEST_NACOS_PASSWORD", ""),
                 "",
                 "",
                 ServiceDiscoveryConstants.DEFAULT_GROUP_NAME,

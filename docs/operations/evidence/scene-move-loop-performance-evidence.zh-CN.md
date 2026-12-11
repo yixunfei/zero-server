@@ -46,7 +46,7 @@ zero-performance-evidence=track|id=scene-move-loop|status=readiness|benchmarkCom
 | `templates/scene-sync-scaffold/ApplicationTest.java.tpl` | 已有 | scene-sync 本地脚手架回归入口 |
 | [docs/threading-model.zh-CN.md](../../../docs/threading-model.zh-CN.md) | 已有 | scene actor、player actor 和跨 Actor 消息边界 |
 | [docs/reference/aoi-state-sync-minimum-contract.zh-CN.md](../../../docs/reference/aoi-state-sync-minimum-contract.zh-CN.md) | 已有 | 正式 AOI/状态同步候选语义和高风险确认边界 |
-| [docs/optimization-roadmap.zh-CN.md](../../../docs/optimization-roadmap.zh-CN.md) | 已有 | S4E 场景移动性能证据要求 |
+| [旧路线图（已归档）](../../archive/20261018-framework-first/optimization-roadmap.zh-CN.md) | 已有 | S4E 场景移动性能证据要求 |
 | [docs/operations/api-compatibility-gate.zh-CN.md](../../../docs/operations/api-compatibility-gate.zh-CN.md) | 已有 | Scene/Actor limited API 契约审阅 |
 | [docs/operations/performance.zh-CN.md](../../../docs/operations/performance.zh-CN.md) | 已有 | 性能 track 聚合入口 |
 

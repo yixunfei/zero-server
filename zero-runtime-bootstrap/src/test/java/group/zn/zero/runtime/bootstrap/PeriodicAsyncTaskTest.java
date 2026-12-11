@@ -50,9 +50,16 @@ class PeriodicAsyncTaskTest {
                 assertTrue(Thread.currentThread().isVirtual()); calls.incrementAndGet(); entered.countDown(); return release;
             });
             task.start(); assertTrue(entered.await(2, TimeUnit.SECONDS));
+            var observation = task.quiesce().toCompletableFuture();
+            assertFalse(observation.isDone());
+            observation.cancel(true);
+            assertFalse(release.isDone());
+            var actual = task.quiesce().toCompletableFuture();
+            assertFalse(actual.isDone());
             var stopped = CompletableFuture.runAsync(task::stop);
             assertFalse(stopped.isDone());
             release.complete(null); stopped.get(2, TimeUnit.SECONDS);
+            actual.get(2, TimeUnit.SECONDS);
             assertEquals(1, calls.get());
             assertEquals(0, task.failureCount());
             assertFalse(executors.scheduledExecutor("test").isShutdown());

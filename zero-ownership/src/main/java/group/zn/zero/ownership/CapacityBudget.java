@@ -40,9 +40,7 @@ public final class CapacityBudget implements AutoCloseable {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("timeout must be non-negative");
         }
-        long remaining = timeout.toNanos();
-        final long deadline = remaining > Long.MAX_VALUE - System.nanoTime()
-                ? Long.MAX_VALUE : System.nanoTime() + remaining;
+        final long deadline = deadline(timeout);
         synchronized (this) {
             ensureAccepting();
             while (active >= maxConcurrent) {
@@ -98,9 +96,7 @@ public final class CapacityBudget implements AutoCloseable {
         }
         draining = true;
         notifyAll();
-        long remaining = timeout.toNanos();
-        final long deadline = remaining > Long.MAX_VALUE - System.nanoTime()
-                ? Long.MAX_VALUE : System.nanoTime() + remaining;
+        final long deadline = deadline(timeout);
         while (active > 0) {
             long nanos = deadline - System.nanoTime();
             if (nanos <= 0) {
@@ -129,6 +125,11 @@ public final class CapacityBudget implements AutoCloseable {
         if (closed || draining) {
             throw new CapacityRejectedException("capacity budget is draining or closed");
         }
+    }
+
+    /** nanoTime 起点可为负值；只比较差值，允许加法回绕，超大等待预算按纳秒饱和。 */
+    private static long deadline(final Duration timeout) {
+        return System.nanoTime() + java.util.concurrent.TimeUnit.NANOSECONDS.convert(timeout);
     }
 
     private synchronized void releasePermit(final Permit permit) {

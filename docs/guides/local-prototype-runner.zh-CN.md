@@ -1,5 +1,7 @@
 # zeroServer 本地原型一命令 Runner
 
+> 2026-10-18 产品方向说明：本页说明当前 Runner 的模板生成与验证行为。 项目主目标已转向[按游戏需求生成服务端原型](../prototype/README.md)，新规格链路尚待实现；现有模板/示例通过不等于任意游戏需求已交付。
+
 本文说明 `scripts/RunLocalPrototype.java` 的定位、命令和边界。它服务于第一次上手时最直接的问题：
 
 ```text

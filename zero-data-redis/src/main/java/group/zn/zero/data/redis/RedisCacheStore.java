@@ -18,6 +18,10 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.Function;
 import redis.clients.jedis.RedisClient;
+import redis.clients.jedis.RedisClusterClient;
+import redis.clients.jedis.UnifiedJedis;
+import redis.clients.jedis.CommandObjects;
+import redis.clients.jedis.RedisProtocol;
 
 /**
  * Redis driver-backed 二级缓存存储。
@@ -87,7 +91,8 @@ public final class RedisCacheStore<K, V> implements CacheStore<K, V> {
     /**
      * Redis client。
      */
-    private final RedisClient client;
+    private final UnifiedJedis client;
+    private final Function<byte[], byte[]> read;
 
     /**
      * 命名空间。
@@ -198,7 +203,24 @@ public final class RedisCacheStore<K, V> implements CacheStore<K, V> {
             final CacheValueCodec<V> valueCodec,
             final RedisCacheEnvelopeCodec envelopeCodec,
             final Executor ioExecutor) {
+        this(client, namespace, cacheName, schemaVersion, keyStrategy, keyEncoder,
+                valueCodec, envelopeCodec, ioExecutor, false);
+    }
+
+    /** 使用显式读策略。副本读取可能暂时陈旧，写入与 Lua 始终发往主分片。 */
+    public RedisCacheStore(
+            final UnifiedJedis client,
+            final String namespace,
+            final String cacheName,
+            final int schemaVersion,
+            final RedisCacheKeyStrategy keyStrategy,
+            final Function<K, String> keyEncoder,
+            final CacheValueCodec<V> valueCodec,
+            final RedisCacheEnvelopeCodec envelopeCodec,
+            final Executor ioExecutor,
+            final boolean readReplicas) {
         this.client = Objects.requireNonNull(client, "client");
+        this.read = reader(client, readReplicas);
         this.namespace = requireText(namespace, "namespace");
         this.cacheName = requireText(cacheName, "cacheName");
         if (schemaVersion <= 0) {
@@ -212,6 +234,15 @@ public final class RedisCacheStore<K, V> implements CacheStore<K, V> {
         this.ioExecutor = Objects.requireNonNull(ioExecutor, "ioExecutor");
     }
 
+    private static Function<byte[], byte[]> reader(final UnifiedJedis client, final boolean readReplicas) {
+        if (!readReplicas) return client::get;
+        if (!(client instanceof RedisClusterClient cluster)) {
+            throw new IllegalArgumentException("replica reads require Redis Cluster");
+        }
+        var commands = new CommandObjects(RedisProtocol.RESP2);
+        return key -> cluster.executeCommandToReplica(commands.get(key));
+    }
+
     /**
      * 读取缓存条目。
      *
@@ -222,7 +253,7 @@ public final class RedisCacheStore<K, V> implements CacheStore<K, V> {
     public CompletionStage<Optional<CacheStoreEntry<V>>> get(final K key) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                byte[] bytes = client.get(bytes(valueKey(key)));
+                byte[] bytes = read.apply(bytes(valueKey(key)));
                 if (bytes == null) return Optional.empty();
                 return Optional.of(toEntry(envelopeCodec.decode(bytes)));
             } catch (RuntimeException ex) {

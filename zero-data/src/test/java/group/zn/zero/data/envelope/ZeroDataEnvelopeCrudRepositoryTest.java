@@ -323,6 +323,49 @@ class ZeroDataEnvelopeCrudRepositoryTest {
         assertNull(page.nextCursor());
     }
 
+    /** 每个 Repository 读取入口均传播不支持版本，不返回混入非法记录的部分集合。 */
+    @Test
+    void repositoryReadPathsRejectUnsupportedCodecVersion() {
+        var codec = newEntityCodec();
+        var valid = codec.encode(new PlayerArchive("p1", 1, "one"));
+        var invalid = new ZeroDataEnvelope(valid.namespace(), valid.collection(), valid.id(), valid.version(),
+                valid.schemaVersion(), 99, valid.encodedAtEpochMillis(), valid.payload());
+        var store = proxyStore((proxy, method, args) -> switch (method.getName()) {
+            case "findById" -> Optional.of(invalid);
+            case "findAll", "findByIds" -> List.of(invalid);
+            case "findPage" -> new PageResult<>(List.of(invalid), null, 1);
+            default -> throw new AssertionError("unexpected operation: " + method.getName());
+        });
+        var repository = newRepository(store);
+        List<Runnable> reads = List.of(
+                () -> repository.findById("p1").toCompletableFuture().join(),
+                () -> repository.findAll().toCompletableFuture().join(),
+                () -> repository.findByIds(List.of("p1")).toCompletableFuture().join(),
+                () -> repository.findPage(new PageRequest(0, 1)).toCompletableFuture().join());
+        for (Runnable read : reads) {
+            var failure = assertThrows(java.util.concurrent.CompletionException.class, read::run);
+            assertEquals(DataErrorCode.READ_FAILED, ((ZeroException) failure.getCause()).errorCode());
+        }
+    }
+
+    /** 版本由实体 codec 定义而非默认常量决定，旧版与未来版均在解码前拒绝。 */
+    @Test
+    void entityCodecRejectsBothOlderAndNewerPayloadVersions() {
+        var metadata = new ZeroDataMappingIntrospector().inspect(PlayerArchive.class);
+        var codec = new ZeroDataEntityCodec<String, PlayerArchive>(metadata, new PlayerArchiveCodec(), 2);
+        var entity = new PlayerArchive("versioned", 1, "retained");
+        var envelope = codec.encode(entity);
+        assertEquals(entity, codec.decode(envelope));
+        for (int incompatible : new int[] {1, 3, Integer.MAX_VALUE}) {
+            var altered = new ZeroDataEnvelope(envelope.namespace(), envelope.collection(), envelope.id(),
+                    envelope.version(), envelope.schemaVersion(), incompatible,
+                    envelope.encodedAtEpochMillis(), envelope.payload());
+            var failure = assertThrows(ZeroException.class, () -> codec.decode(altered));
+            assertEquals(DataErrorCode.READ_FAILED, failure.errorCode());
+            assertEquals("data codec version mismatch", failure.getMessage());
+        }
+    }
+
     private ZeroDataEnvelopeCrudRepository<String, PlayerArchive> newRepository(final ZeroDataEnvelopeStore store) {
         return new ZeroDataEnvelopeCrudRepository<>(newEntityCodec(), store, Runnable::run);
     }

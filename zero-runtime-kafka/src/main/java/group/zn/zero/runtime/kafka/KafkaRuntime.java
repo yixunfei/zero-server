@@ -6,7 +6,12 @@ import group.zn.zero.security.SecurityMetadataVerifier;
 import java.util.List;
 import java.util.Map;
 
-/** Kafka RPC integration; requires an explicitly installed logging capability. */
+/**
+ * Kafka RPC integration; requires an explicitly installed logging capability.
+ *
+ * <p>通过 KafkaRuntime.module 注入客户端属性并安装日志能力。
+ * 部署请求/应答模式时配置双端的请求与回复路由，别把 broker 健康当作业务响应。</p>
+ */
 public final class KafkaRuntime {
     private KafkaRuntime() {
     }

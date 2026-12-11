@@ -27,6 +27,8 @@ public interface ConnectionListener {
 
     /**
      * 连接异常回调。
+     * 通常由传输EventLoop调用；关闭期间EventLoop拒绝晚完成投递时，允许由该完成线程调用。
+     * 实现须线程安全且不阻塞，不应依赖仍可用的EventLoop或自行重发业务。
      *
      * @param connection 连接；可能为空。
      * @param cause 异常原因；不可为空。

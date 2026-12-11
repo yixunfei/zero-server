@@ -115,6 +115,27 @@ class BoundedActorSchedulerTest {
         assertEquals(0, scheduler.statistics().pending());
     }
 
+    @Test void closeDrainWaitsForTheRealStageAfterExecutionTimeout() throws Exception {
+        try (var timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()) {
+            var budget = java.time.Duration.ofMillis(25);
+            var scheduler = new ExecutorActorScheduler(Runnable::run,
+                    new ActorSchedulerConfig(4, 8, 2, budget), timer, budget);
+            var actual = new CompletableFuture<Void>();
+            scheduler.register(String.class, (ctx, msg) -> actual);
+            var observed = scheduler.dispatch(message("lane", "a")).toCompletableFuture();
+            assertRejected(observed.orTimeout(2, java.util.concurrent.TimeUnit.SECONDS), ActorErrorCode.EXECUTION_TIMEOUT);
+            var draining = scheduler.closeAndDrain();
+            assertTrue(draining.toCompletableFuture().cancel(false));
+            assertFalse(draining.toCompletableFuture().isDone());
+            assertEquals(1, scheduler.statistics().pending());
+            assertRejected(scheduler.dispatch(message("other", "b")).toCompletableFuture(), ActorErrorCode.SCHEDULER_CLOSED);
+            actual.complete(null);
+            draining.toCompletableFuture().get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(scheduler.closeAndDrain().toCompletableFuture().isDone());
+            assertEquals(0, scheduler.statistics().pending());
+        }
+    }
+
     private static ActorMessage message(final String lane, final String payload) {
         return new ActorMessage(LaneKey.custom(lane), payload);
     }

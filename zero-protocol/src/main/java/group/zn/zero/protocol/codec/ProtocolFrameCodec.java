@@ -5,6 +5,9 @@ import group.zn.zero.protocol.ProtocolFrame;
 /**
  * 协议帧编解码器。
  *
+ * <p>frame codec 接收完整帧边界。
+ * 自定义 decodeFrom 返回的 ProtocolFrame 要独立持有数据，调用者可在解码后马上回收网络缓冲。</p>
+ *
  * @author zn
  */
 public interface ProtocolFrameCodec {

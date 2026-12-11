@@ -109,7 +109,7 @@ public final class InMemoryOwnershipStore implements OwnershipStore {
     private OwnershipLease requireCurrent(final OwnershipResource resource) {
         OwnershipLease current = leases.get(Objects.requireNonNull(resource, "resource"));
         if (current == null) {
-            throw new OwnershipException("resource has no lease");
+            throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "resource has no lease");
         }
         return current;
     }
@@ -120,7 +120,7 @@ public final class InMemoryOwnershipStore implements OwnershipStore {
             final Instant now,
             final boolean checkExpiry) {
         if (!sameOwner(current, candidate) || (checkExpiry && !current.validAt(now))) {
-            throw new OwnershipException("stale owner epoch or process incarnation");
+            throw new OwnershipException(OwnershipErrorCode.STALE_FENCE, "stale owner epoch or process incarnation");
         }
     }
 

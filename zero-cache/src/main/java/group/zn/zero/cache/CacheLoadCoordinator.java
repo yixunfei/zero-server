@@ -10,7 +10,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.function.Function;
@@ -29,7 +28,7 @@ public final class CacheLoadCoordinator<K, V> {
     /**
      * 单次加载最长等待时间。
      */
-    private final Duration loadTimeout;
+    private final long loadTimeoutNanos;
 
     /**
      * 加载容量许可。
@@ -66,10 +65,11 @@ public final class CacheLoadCoordinator<K, V> {
         if (maxConcurrentLoads <= 0) {
             throw new IllegalArgumentException("maxConcurrentLoads must be positive");
         }
-        this.loadTimeout = Objects.requireNonNull(loadTimeout, "loadTimeout");
+        Objects.requireNonNull(loadTimeout, "loadTimeout");
         if (loadTimeout.isNegative() || loadTimeout.isZero()) {
             throw new IllegalArgumentException("loadTimeout must be positive");
         }
+        this.loadTimeoutNanos = loadTimeout.toNanos();
         this.loadPermits = new Semaphore(maxConcurrentLoads);
     }
 
@@ -92,7 +92,8 @@ public final class CacheLoadCoordinator<K, V> {
      * @param key 缓存键；不可为空。
      * @param loader 加载逻辑；不可为空。
      * @param onLoaded 回填逻辑；不可为空；应快速返回异步结果。
-     * @return 共享加载结果；不可为空；线程安全；取消会结束该 key 的本次单飞。
+     * @return 共享加载结果；不可为空；线程安全。等待超时或取消结束单飞组，
+     *         已启动的加载或回填阶段完成后才归还许可。
      * @throws ZeroException 当并发容量耗尽时抛出。
      */
     public CompletionStage<Optional<V>> getOrLoad(final K key,
@@ -105,90 +106,67 @@ public final class CacheLoadCoordinator<K, V> {
         if (existing != null) {
             return existing;
         }
-        if (!loadPermits.tryAcquire()) {
-            existing = loading.get(currentKey);
-            if (existing != null) {
-                return existing;
-            }
-            rejectedCount.incrementAndGet();
-            throw ZeroException.of(
-                    CacheErrorCode.BACKPRESSURE_REJECTED,
-                    "cache loader rejected by maxConcurrentLoads",
-                    null);
-        }
         CompletableFuture<Optional<V>> created = new CompletableFuture<>();
-        CompletableFuture<Optional<V>> previous = loading.putIfAbsent(currentKey, created);
-        if (previous != null) {
-            loadPermits.release();
-            return previous;
-        }
-        AtomicBoolean permitReleased = new AtomicBoolean();
-        java.util.concurrent.atomic.AtomicReference<CompletionStage<Optional<V>>> loadedStage =
-                new java.util.concurrent.atomic.AtomicReference<>();
+        // 同键的许可准入与登记必须原子完成；实际加载在映射锁外启动。
+        var shared = loading.computeIfAbsent(currentKey, ignored -> {
+            if (loadPermits.tryAcquire()) return created;
+            rejectedCount.incrementAndGet();
+            throw ZeroException.of(CacheErrorCode.BACKPRESSURE_REJECTED,
+                    "cache loader rejected by maxConcurrentLoads", null);
+        });
+        if (shared != created) return shared;
         CompletableFuture<Optional<V>> boundedLoad = new CompletableFuture<>();
+        CompletableFuture<Optional<V>> actualLoad = new CompletableFuture<>();
         created.whenComplete((ignored, ignoredFailure) -> {
             if (created.isCancelled()) {
                 loading.remove(currentKey, created);
-                releasePermit(permitReleased);
                 boundedLoad.cancel(false);
             }
         });
-        boundedLoad.orTimeout(loadTimeout.toNanos(), TimeUnit.NANOSECONDS)
-                .thenCompose(value -> created.isCancelled()
-                        ? CompletableFuture.<Optional<V>>failedFuture(new java.util.concurrent.CancellationException())
-                        : captureLoadedStage(loadedStage, onLoaded,
-                                Objects.requireNonNull(value, "loader value")))
-                .orTimeout(loadTimeout.toNanos(), TimeUnit.NANOSECONDS)
-                .whenComplete((value, failure) -> {
-                    loading.remove(currentKey, created);
-                    releasePermit(permitReleased);
-                    if (failure != null) {
-                        CompletionStage<Optional<V>> inFlight = loadedStage.get();
-                        if (inFlight != null) {
-                            inFlight.toCompletableFuture().cancel(true);
-                        }
-                    }
-                    if (failure == null) {
-                        created.complete(value);
-                    } else {
-                        created.completeExceptionally(ZeroException.of(
-                                CacheErrorCode.LOADER_FAILED, "cache loader failed for key=" + currentKey, failure));
-                    }
-                });
-        try {
-            loader.get().whenComplete((value, throwable) -> {
-                if (throwable != null) {
-                    boundedLoad.completeExceptionally(throwable);
-                } else {
-                    boundedLoad.complete(value);
-                }
-            });
-        } catch (RuntimeException | Error ex) {
-            boundedLoad.completeExceptionally(ex);
-        }
+        boundedLoad.orTimeout(loadTimeoutNanos, TimeUnit.NANOSECONDS).whenComplete((value, failure) -> {
+            loading.remove(currentKey, created);
+            relay(created, value, failure == null ? null : ZeroException.of(
+                    CacheErrorCode.LOADER_FAILED, CacheErrorCode.LOADER_FAILED.message(), failure));
+        });
+        actualLoad.thenCompose(value -> {
+            if (boundedLoad.isDone() || created.isCancelled()) return CompletableFuture.completedFuture(value);
+            var backfill = new CompletableFuture<Optional<V>>();
+            startActual(() -> onLoaded.apply(Objects.requireNonNull(value, "loader value")), backfill, boundedLoad);
+            return backfill;
+        }).whenComplete((value, failure) -> {
+            loadPermits.release();
+            relay(boundedLoad, value, failure);
+        });
+        startActual(loader, actualLoad, boundedLoad);
         return created;
     }
 
-    /** 记录回填阶段，使超时或取消时可以尽力取消可取消的后端操作。 */
-    private CompletionStage<Optional<V>> captureLoadedStage(
-            final java.util.concurrent.atomic.AtomicReference<CompletionStage<Optional<V>>> target,
-            final Function<Optional<V>, CompletionStage<Optional<V>>> onLoaded,
-            final Optional<V> value) {
-        CompletionStage<Optional<V>> stage = Objects.requireNonNull(onLoaded.apply(value), "onLoaded result");
-        target.set(stage);
-        return stage;
-    }
-
-    private void releasePermit(final AtomicBoolean permitReleased) {
-        if (permitReleased.compareAndSet(false, true)) {
-            loadPermits.release();
+    /** 启动及观察真实阶段。缺少可观察的终态时，仅结束调用方等待。 */
+    static <T> void startActual(final Supplier<CompletionStage<T>> operation,
+            final CompletableFuture<T> actual, final CompletableFuture<?> observer) {
+        CompletionStage<T> stage;
+        try {
+            stage = operation.get();
+        } catch (RuntimeException | Error failure) {
+            actual.completeExceptionally(failure);
+            return;
+        }
+        try {
+            Objects.requireNonNull(stage, "cache load stage").whenComplete((value, failure) -> relay(actual, value, failure));
+        } catch (RuntimeException | Error failure) {
+            observer.completeExceptionally(failure);
         }
     }
 
+    static <T> void relay(final CompletableFuture<T> target, final T value, final Throwable failure) {
+        if (failure == null) target.complete(value);
+        else target.completeExceptionally(failure);
+    }
+
     /**
-     * 返回正在加载的 key 数量。
+     * 返回仍登记在等待组的 key 数量。已超时的实际加载仍可能占用许可。
      *
-     * @return 正在加载的 key 数量；线程安全。
+     * @return 等待组 key 数量；线程安全。
      */
     public int pendingCount() {
         return loading.size();

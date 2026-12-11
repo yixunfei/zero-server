@@ -10,7 +10,6 @@ import group.zn.zero.rpc.discovery.RpcServiceResolver;
 import group.zn.zero.rpc.discovery.RpcServiceSelection;
 import group.zn.zero.rpc.discovery.RpcServiceSnapshot;
 import group.zn.zero.rpc.error.RpcErrorCode;
-import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.List;
 import java.util.Objects;
@@ -31,9 +30,9 @@ public final class ServiceDiscoveryRpcServiceResolver implements RpcServiceResol
     private final ServiceDiscovery discovery;
 
     /**
-     * round-robin 计数器。
+     * 按完整查询范围保留的有界轮询位置。
      */
-    private final AtomicLong cursor = new AtomicLong();
+    private final RoundRobinRpcSelector selector;
 
     /** 因元数据无效而隔离的实例累计数，供运维诊断使用。 */
     private final AtomicLong rejectedInstances = new AtomicLong();
@@ -47,7 +46,17 @@ public final class ServiceDiscoveryRpcServiceResolver implements RpcServiceResol
      * @param discovery 服务发现实现；不可为空。
      */
     public ServiceDiscoveryRpcServiceResolver(final ServiceDiscovery discovery) {
+        this(discovery, RoundRobinRpcSelector.DEFAULT_TRACKED_QUERIES);
+    }
+
+    /**
+     * 指定查询位置保留预算；不缓存发现端点，不取得额外资源。
+     * @param discovery 借用的线程安全发现端口。
+     * @param maxTrackedQueries 位置表预算，1..65536；冷查询淘汰后从头轮转。
+     */
+    public ServiceDiscoveryRpcServiceResolver(final ServiceDiscovery discovery, final int maxTrackedQueries) {
         this.discovery = Objects.requireNonNull(discovery, "discovery");
+        selector = new RoundRobinRpcSelector(maxTrackedQueries);
     }
 
     /**
@@ -59,19 +68,7 @@ public final class ServiceDiscoveryRpcServiceResolver implements RpcServiceResol
      */
     @Override
     public RpcServiceSelection resolve(final RpcServiceQuery query) {
-        RpcServiceSnapshot current = snapshot(query);
-        if (current.instances().isEmpty()) {
-            throw ZeroException.of(
-                    RpcErrorCode.SERVICE_NOT_FOUND,
-                    "rpc service instance not found: " + query.serviceName() + ":v" + query.serviceVersion(),
-                    null);
-        }
-        int index = Math.floorMod(cursor.getAndIncrement(), current.instances().size());
-        return new RpcServiceSelection(
-                query,
-                current.instances().get(index),
-                current.instances().size(),
-                Instant.now());
+        return selector.select(snapshot(query));
     }
 
     /**

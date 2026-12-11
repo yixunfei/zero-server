@@ -1,10 +1,23 @@
 # 数据与缓存设计
 
+## 2026-10-14 玩家数据与恢复
+
+PlayerProfileRepository 提供正式 schema/codec，local 模板通过 RepositoryCatalog 的 players 角色消费选定后端。BoundPersistentEntity 与 ActorPersistenceBindingExecutor 支持 lane 快照、异步保存和已确认版本回写；确认失败重试确认而不重复写入，内存接受与耐久提交分开表达。
+
+每日奖励使用直接 CAS，库存/日期/待通知同写；有界通知槽和周期重放支持至少一次交付，消费者按稳定 ID 去重。CachePolicy 明确拒绝尚未实现的 stale=true。格式、确认幂等和关闭责任见[迁移说明](migrations/20261014-product-goal-remediation.zh-CN.md)。
+
+
+2026-10-14：便利 InMemoryCrudRepository 对齐标准 local 的版本准入与批量错误分类。PersistenceScheduler 改为接收异步 stage，部分 flush 失败进入任务失败计数；zero-runtime-data 提供复用 PeriodicAsyncTask 的 ManagedPersistenceScheduler。此变更不自动启用玩家周期落库，不改变未知写结果的重试策略；API 与关闭顺序见[迁移说明](migrations/20261014-product-goal-remediation.zh-CN.md)。
+
 2026-10-11：Redis/MongoDB/PostgreSQL 原生运行 IO 使用各自 operation-timeout-millis，不再复用启动超时。Redis data/cache 共享运行预算及 READINESS；恢复快照与未知写结果处理见[统一配置指南](guides/configuration-and-catalog.zh-CN.md)。
 
 ## 2026-10-10 运行时远程 IO 恢复
 
 Production Redis 数据与缓存共用 client owner 和健康/准入状态；MongoDB、PostgreSQL 也通过运行时监测驱动 IO。已知连接或超时故障触发降级，周期探测成功后恢复准入；容量拒绝不触发写入。可能已发送的写入返回 `WRITE_OUTCOME_UNKNOWN`，不自动重试，业务需通过版本/请求 ID 或对账确认结果。SQL 完整性约束等确定性错误保留原业务失败，不触发远程故障降级。驱动原生超时仍是实际阻塞上限；Actor/Netty 路径应使用现有受管异步 Repository/Cache 入口，不能直接调用同步驱动接口。
+
+## 2026-10-09 重放水位与显式保留
+
+耐久日志保存 replay watermark，World 和 Ranking 的幂等收据只可在业务显式确认归档/导出边界后压缩。低于确认水位的迟到重试明确拒绝，不能用墙钟 TTL 或 LRU 静默淘汰未确认历史。World 删除须在 entity lane 执行且迁移中禁止删除；Ranking 赛季必须先完成终态导出。详见 [迁移说明](migrations/20261009-audit-round2.zh-CN.md)。
 
 ## 2026-10-05 Repository 与持久化性能
 
@@ -25,6 +38,8 @@ Redis cache store 支持显式有界 IO executor；Envelope repository 现强制
 ## 2026-10-03 物理写顺序与 fencing
 
 分层缓存的已接受写入保持物理完成顺序，调用方取消或读超时不提前解除写入屏障。每键最多 1024、实例最多 4096 个未结算写入，超限以 `BACKPRESSURE_REJECTED` 拒绝；内存 loader 落实现有 maxConcurrentLoads。写回观察 Future 取消不阻止内部重试状态归还。
+
+内存缓存和单飞协调器的 `loadTimeout` 限制调用方等待。实际 loader 仍占 `maxConcurrentLoads`，直到所返回阶段完成。等待超时或取消后，迟到值不用于新回填，满额的其他键收到 `BACKPRESSURE_REJECTED`。loader 应返回实际完成阶段并配置自己的外部 I/O 期限。见[本轮迁移](migrations/20261105-demand-driven-architecture.zh-CN.md)。
 
 Redis 未版本化值以 cacheVersion 条件覆盖；正实体版本继续按 entityVersion fencing，原存储格式不变。PostgreSQL ownership release 保留 epoch 历史，并发相同提交在取得行锁后重新查幂等收据。内存 fenced state 只允许组合 InMemoryOwnershipStore，验证和写入在同一原子临界区完成；远程场景使用对应事务存储。完整行为收紧和验证见[迁移说明](migrations/20261003-concurrency-async-performance.zh-CN.md)。
 
@@ -154,6 +169,8 @@ CacheService / LayeredCacheService
 
 `LocalPlayerService` 默认使用 `MissingPlayerPolicy.REJECT`，仓库未命中返回 `PLAYER_NOT_FOUND`，不自动建档。登录建立会话前查询权威仓库；认证和账号对 UID 的授权仍由业务负责。原型或明确需要自动建档的业务可通过构造函数选择 `CREATE_DEFAULT`。普通加载可以读缓存，删档需同步失效缓存。
 
+登录结果的 `sessionId` 是不透明的精确会话身份。连接断开时，接入层必须使用登录返回的 accountId、uid 和 sessionId 创建 `PlayerLogoutRequest` 并调用 `PlayerService.logout`；迟到连接只能得到 `false`，不会删除之后的替换会话。服务同时拒绝同一 UID 被两个账号会话绑定。logout 先在 session lane 移除匹配绑定，再回投 player lane；该 UID 没有替换会话时才移除在线档案。
+
 保存策略：
 
 - 定时异步落库。
@@ -219,7 +236,7 @@ Redis 数据与缓存 key 的 namespace/collection/cacheName 不得包含 `{`、
 - `zero-data-mongo`、`zero-data-redis` 和 `zero-data-postgresql` 当前均通过 `AbstractRepositoryAdapter` 暴露可切换的仓库边界，并可注册基于 zcode envelope 的最小 Repository。
 - `zero-data-mongo` 当前提供 `MongoDataDocument`、`MongoDataEnvelopeStore`、`MongoDriverEnvelopeStore`、`MongoDriverSettings` 和 `MongoDataHealthCheck`，以 document 形态保存 `_id`、版本、schema、codec、更新时间和 zcode payload；driver-backed store 使用 namespaced 物理 collection 与版本条件 replace，避免跨 namespace 覆盖和并发丢更新；连接串和数据库名称可由系统属性或 `ZERO_MONGO_URI` / `ZERO_MONGO_DATABASE` 环境变量注入。
 - `zero-cache` 当前提供 `CacheEntry`、`CacheLoader`、`CachePolicy`、`CacheStore`、`CacheStoreEntry`、`CacheKeyCodec`、`CacheKeyCodecs`、`CacheValueCodec`、`CacheHealthSnapshot`、`CacheLoadCoordinator`、`LayeredCacheService`、`CacheStatistics` 和 `InMemoryCacheService`；`LayeredCacheService` 承载 L1 + L2 + loader 的 cache-aside 编排。
-- `zero-data-redis` 当前提供 `RedisDataKeyStrategy` 和 `DefaultRedisDataKeyStrategy`，用于内部生成对象快照、bucket 索引和追加日志 key；`RedisDataEnvelopeStore` 会维护 snapshot、bucket index、PUT/DELETE journal，`RedisDriverEnvelopeStore` 可通过 Jedis 写入真实 Redis，并用 Lua 脚本一次完成版本 CAS、snapshot、index 和 Redis journal。`LocalDiskDataJournal` 使用 zcode entry 追加本地 zlog，仅在 Redis 成功写入后记录镜像，不是提交前 WAL，失败不宣称双介质原子提交。
+- `zero-data-redis` 提供对象快照、桶索引和追加日志的 key 策略。standalone Redis 7+ 的 `RedisDriverEnvelopeStore` 在一次 Lua 脚本中先检查类型、权限和版本，再维护集合目录、快照、桶索引与 Redis journal。`LocalDiskDataJournal` 在 Redis 确认后追加本地镜像，两个介质的失败恢复分别处理。 [Redis 数据域迁移说明](migrations/20261024-generic-redis-data-domain.zh-CN.md)
 - `zero-data-redis` 当前还提供 `RedisCacheKeyStrategy`、`DefaultRedisCacheKeyStrategy`、`RedisCacheEnvelope`、`RedisCacheEnvelopeCodec`、`RedisCacheStore`、`RedisCacheHealthCheck` 和 `RedisDistributedCacheService`，使用独立 `zero:cache` / `zero:cachever` / `zero:cacheidx` key namespace 承载 Redis L2 缓存，避免与 snapshot / bucket index / journal key 混用，并可显式探测缓存后端健康状态。
 - `zero-data-postgresql` 当前提供 `PostgresqlDataRow`、`PostgresqlDataEnvelopeStore`、`PostgresqlDriverEnvelopeStore`、`PostgresqlDriverSettings` 和 `PostgresqlDataHealthCheck`，以通用对象表行形态保存 namespace、collection、id、版本、schema、codec、更新时间和 zcode payload；driver-backed store 使用版本条件 update 承载乐观锁，连接 URL、用户名和密码必须由系统属性或环境变量注入。
 - 当前实现已具备 MongoDB / Redis / PostgreSQL 真实驱动外部集成测试入口；默认单元测试仍不强制依赖外部服务。
@@ -253,3 +270,21 @@ LayeredCacheService(policy, store, true) 与 RedisDistributedCacheService(name, 
 生产 Redis cache 每秒最多重试 128 个写回项，队列按键合并、满额拒绝并计数，原代际防止 invalidate 后旧值复活。核心 Cache 仍无自建后台线程，手动构造者须装配调度。未版本化 put 先观察 L2 版本，最多 3 次冲突重试；不能覆盖 entity-versioned 值。
 
 完整接入、0.x API 变更与报告误判说明见 [可靠性迁移](migrations/20261001-audit-reliability.zh-CN.md)。
+
+## 2026-10-07 批量 CAS 与准入补充
+
+Mongo `saveIfVersionBatch` 按输入顺序逐项执行 CAS；版本冲突返回 false 且继续后续项，同 ID 的连续版本写保持顺序。为逐项真实结果接受额外往返。Repository `saveAll` 遇到冲突异常完成，但其他项可能已提交；驱动/网络失败也不保证整批未写，重试前须重读核验。分页仍为非事务弱一致。
+
+内存缓存单飞注册和许可准入在同一短临界区完成，loader 在锁外；新 key 满额快速失败。分层缓存同步/异步 L2 失败在写回队列满时均返回 failed CompletionStage，不回填 L1。停机持久化在最终批次失败时退出并保留脏数据，不反复忽略退避重试。迁移及验证见 [全量审计收尾](migrations/20261007-full-code-audit-remediation.zh-CN.md)。
+
+## B4 观察期限、健康恢复与类型映射（2026-10-08）
+
+CachePolicy 新增 `writeTimeout`，默认 3 秒，从 mutate/backfill 准入计时，含排队；超时返回 WRITE_TIMEOUT，实际结果未知。只结束独立观察句柄，已接受写仍可能稍后完成，不取消物理 IO、不释放同键屏障或写入容量。应用不能据此自动重试。条件失效在 L2 成功后删除当前同版/旧版 L1，包括操作期间回填的条目，保护更新版本。
+
+后端成功只能确认其开始时的故障代际，冷却结束、补偿及外部 backlog 清零后可恢复健康；历史失败计数保留。L1 命中、时间流逝或清队列本身不证明恢复。外部写回调用者保存 `markWriteBackFailure()` 的凭据，实际恢复成功后调用 `confirmWriteBackRecovery(ticket)`；旧凭据不覆盖新故障，确认成功不等于整体健康。Redis wrapper 提供相同入口。
+
+组合键 codec/generator 的类型参数沿父类和接口绑定传递，无法解析则 MAPPING_INVALID；不再猜测 String。durable 信封比较覆盖全部元数据（含编码时间）与 payload，不复制 payload 或重编码，也不改存储格式。键级重试隔离、APPLIED 收据占容量、补偿队列满读失败及插入序淘汰策略保留。迁移见 [B4 说明](migrations/20261008-audit-b4.zh-CN.md)。
+
+## 2026-10-08 Player logout 结果修正
+
+精确 account/uid/sessionId 解绑成功后，即使替换登录先于 player lane 清理，logout 仍返回 true；新会话和玩家数据被保留。旧 session 登出仍返回 false，调度失败仍异常完成。独立 `loadPlayer` 仍不要求在线 session，不能把该加载能力当作登录授权。

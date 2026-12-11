@@ -140,14 +140,30 @@ public final class ZeroServerApplication extends AbstractLifecycle {
     }
 
     /**
-     * 停止运行时组件。
+     * 先停止可选监听器，再清理运行时。保留首个失败并附加后续清理失败。
      */
     @Override
     protected void doStop() {
-        if (server != null) {
-            server.stop();
+        Throwable primary = null;
+        try {
+            if (server != null) {
+                server.stop();
+            }
+        } catch (RuntimeException | Error failure) {
+            primary = failure;
+            throw failure;
+        } finally {
+            try {
+                runtime.stop();
+            } catch (RuntimeException | Error failure) {
+                if (primary == null) {
+                    throw failure;
+                }
+                if (primary != failure) {
+                    primary.addSuppressed(failure);
+                }
+            }
         }
-        runtime.stop();
     }
 
     /**

@@ -214,10 +214,12 @@ class CommonInterfaceRpcTest {
         PlayerRemoteRpc client = factory.create(PlayerRemoteRpc.class);
 
         RpcResult<PlayerQueryResponseDTO> first = RpcCallContext.with(
-                RpcCallContext.empty().withReplyTopic("reply-a").withTraceId("trace-a"),
+                RpcCallContext.empty().withTraceParent("00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-00")
+                        .withReplyTopic("reply-a").withTraceId("trace-a").withTimeoutMillis(3000),
                 () -> client.queryPlayer(new PlayerQueryRequestDTO(1L)));
         RpcResult<PlayerQueryResponseDTO> second = RpcCallContext.with(
-                RpcCallContext.empty().withReplyTopic("reply-b").withTraceId("trace-b"),
+                RpcCallContext.empty().withTraceParent("00-" + "3".repeat(32) + "-" + "4".repeat(16) + "-01")
+                        .withReplyTopic("reply-b").withTraceId("trace-b"),
                 () -> client.queryPlayer(new PlayerQueryRequestDTO(2L)));
 
         assertSame(client, factory.create(PlayerRemoteRpc.class));
@@ -227,6 +229,11 @@ class CommonInterfaceRpcTest {
         assertEquals("reply-b", transport.requests().get(1).replyTopic());
         assertEquals("trace-a", transport.requests().get(0).traceId());
         assertEquals("trace-b", transport.requests().get(1).traceId());
+        assertEquals("00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-00", transport.requests().get(0).traceParent());
+        assertEquals("00-" + "3".repeat(32) + "-" + "4".repeat(16) + "-01", transport.requests().get(1).traceParent());
+        assertEquals("", RpcCallContext.current().traceParent());
+        client.queryPlayer(new PlayerQueryRequestDTO(3L));
+        assertEquals("", transport.requests().get(2).traceParent());
         assertNotEquals(first.correlationId(), second.correlationId());
     }
 

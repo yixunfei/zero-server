@@ -10,6 +10,9 @@ import group.zn.zero.core.error.ErrorCode;
  */
 public enum DiscoveryErrorCode implements ErrorCode {
 
+    /** A bounded local discovery admission was refused before its SDK operation. */
+    DISCOVERY_OVERLOADED(ErrorCategory.SYSTEM, "ZERO-DISCOVERY-OVERLOADED", "service discovery capacity exhausted"),
+
     /**
      * 注册表不可用。
      */

@@ -28,6 +28,28 @@ class PrometheusHttpEndpointTest {
         executor.shutdownNow();
     }
 
+    /** JDK HTTP 停止不得吞掉调用方已有中断，后续资源关闭仍需观察它。 */
+    @Test
+    void stopPreservesCallerInterruptAndReleasesPort() throws Exception {
+        try (var endpoint = new PrometheusHttpEndpoint(new InetSocketAddress("127.0.0.1", 0),
+                new InMemoryMetricRegistry(), executor)) {
+            endpoint.start();
+            int port = endpoint.address().getPort();
+            Thread.currentThread().interrupt();
+            try {
+                endpoint.stop();
+                assertTrue(Thread.currentThread().isInterrupted());
+                endpoint.stop();
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally { Thread.interrupted(); }
+            assertFalse(endpoint.isRunning());
+            try (var probe = new java.net.ServerSocket()) {
+                probe.bind(new InetSocketAddress("127.0.0.1", port));
+                assertTrue(probe.isBound());
+            }
+        }
+    }
+
     /** 非回环需要 token，两个端点对缺失/错误 token 均返回 401。 */
     @Test
     void protectsBothEndpointsAndRejectsUnsafeBind() throws Exception {

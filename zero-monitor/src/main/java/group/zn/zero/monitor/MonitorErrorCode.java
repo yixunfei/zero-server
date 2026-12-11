@@ -10,6 +10,17 @@ import group.zn.zero.core.error.ErrorCode;
  */
 public enum MonitorErrorCode implements ErrorCode {
 
+    /** 监控启动参数或凭据非法；不暴露原值。 */
+    CONFIG_INVALID("ZERO-MONITOR-CONFIG-INVALID", "monitor configuration is invalid"),
+    /** 端点绑定或启动失败。 */
+    START_FAILED("ZERO-MONITOR-START-FAILED", "monitor start failed"),
+    /** 采样调度提交失败。 */
+    SCHEDULING_FAILED("ZERO-MONITOR-SCHEDULING-FAILED", "monitor scheduling failed"),
+    /** 当前帧导出失败或超预算。 */
+    EXPORT_FAILED("ZERO-MONITOR-EXPORT-FAILED", "monitor export failed"),
+    /** 端点停止失败；组合根仍须关闭自有执行器。 */
+    CLOSE_FAILED("ZERO-MONITOR-CLOSE-FAILED", "monitor close failed"),
+
     /** 告警 sink 发布失败，未成功的 sink 可以重试。 */
     ALERT_DELIVERY_FAILED("ZERO-MONITOR-ALERT-DELIVERY-FAILED", "alert publication failed"),
 

@@ -1,6 +1,7 @@
 package group.zn.zero.rpc.local;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import group.zn.zero.core.error.ZeroException;
@@ -12,6 +13,9 @@ import group.zn.zero.rpc.error.RpcErrorCode;
 import group.zn.zero.rpc.spi.RpcHandler;
 import java.time.Instant;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -100,5 +104,37 @@ class InMemoryRpcTransportTest {
 
     private RpcHandler sync(final java.util.function.Function<RpcRequest, RpcResponse> handler) {
         return RpcHandler.sync(handler);
+    }
+
+    /** 观察期限结束不会取消真实业务，迟到响应也不能改写结果。 */
+    @Test void stalledAsyncHandlerExpiresForBothCallModes() throws Exception {
+        try (var transport = new InMemoryRpcTransport()) {
+            for (RpcMode mode : RpcMode.values()) {
+                var actual = new CompletableFuture<RpcResponse>();
+                transport.register("demo", "echo", ignored -> actual);
+                var request = new RpcRequest("id", "reply", "demo", "echo", "trace",
+                        Instant.now().plusMillis(200), mode, new byte[0]);
+                var observed = mode == RpcMode.ONEWAY ? transport.oneway(request) : transport.request(request);
+                var failure = assertThrows(ExecutionException.class, () -> observed.toCompletableFuture().get(3, TimeUnit.SECONDS));
+                assertEquals(RpcErrorCode.REQUEST_TIMEOUT, ((ZeroException) failure.getCause()).errorCode());
+                assertFalse(actual.isDone());
+                actual.complete(new RpcResponse("id", "trace", SystemErrorCode.OK, new byte[0]));
+            }
+        }
+    }
+
+    /** 模式不匹配时不得进入业务。 */
+    @Test void mismatchingModesAreRejectedBeforeDispatch() {
+        try (var transport = new InMemoryRpcTransport()) {
+            for (RpcMode mode : RpcMode.values()) {
+                var request = new RpcRequest("id", "reply", "demo", "echo", "trace",
+                        Instant.now().plusSeconds(5), mode, new byte[0]);
+                var failure = assertThrows(ZeroException.class, () -> {
+                    if (mode == RpcMode.ONEWAY) transport.request(request);
+                    else transport.oneway(request);
+                });
+                assertEquals(RpcErrorCode.INVALID_REQUEST, failure.errorCode());
+            }
+        }
     }
 }

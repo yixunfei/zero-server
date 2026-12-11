@@ -11,14 +11,18 @@ import group.zn.zero.rpc.observer.RpcTransportEvent;
 import group.zn.zero.rpc.observer.RpcTransportEventType;
 import group.zn.zero.rpc.observer.RpcTransportObserver;
 import group.zn.zero.rpc.observer.RpcTransportSnapshot;
+import group.zn.zero.rpc.security.RpcRequestAssertion;
 import group.zn.zero.rpc.spi.RpcHandler;
+import group.zn.zero.rpc.spi.RpcHandlerRegistration;
 import group.zn.zero.rpc.spi.RpcHandlerRegistry;
 import group.zn.zero.rpc.spi.RpcRoute;
 import group.zn.zero.rpc.spi.RpcTransport;
 import group.zn.zero.security.SecurityContext;
 import group.zn.zero.security.SecurityMetadataSnapshot;
 import group.zn.zero.security.SecurityMetadataVerifier;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -33,6 +37,9 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Kafka RPC 适配器。
+ *
+ * <p>请求和单向发布分别使用 request 与 oneway。
+ * 组合根显式装配回复路径后才能把请求完成解释为业务应答，单向发布只提供自身的投递语义。</p>
  *
  * @author zn
  */
@@ -59,6 +66,8 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     private final RpcTransportObserver observer;
     /** 接收端验证器；未配置时拒绝请求。 */
     private volatile SecurityMetadataVerifier securityMetadataVerifier = SecurityMetadataVerifier.failClosed();
+    /** 只在组合根声明永久退役的独占请求主题时启用。 */
+    private volatile KafkaRpcRequestDrain exclusiveRequestDrain;
 
     /**
      * topic 解析器。
@@ -71,9 +80,10 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     private final KafkaRpcEnvelopeCodec envelopeCodec = new KafkaRpcEnvelopeCodec();
 
     /**
-     * pending 请求表。
+     * pending 请求表，仅请求响应适配器持有。
      */
     private final KafkaRpcPendingRequests pendingRequests;
+    private final boolean onewayOnly;
 
     /**
      * RPC handler 映射表。
@@ -91,6 +101,9 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
      */
     private final ConcurrentMap<RpcRoute, RequestSubscription> requestSubscriptionsByRoute =
             new ConcurrentHashMap<>();
+
+    /** 发布订阅的回调绑定实际 topic/group，生命周期由注册监视器独占。 */
+    private final Map<RequestSubscription, KafkaRpcMessageListener> publicationListeners = new LinkedHashMap<>();
 
     /** handler/request subscription 注册事务与 close 的线性化监视器；不进入 RPC 消息热路径。 */
     private final Object registrationLifecycleMonitor = new Object();
@@ -210,6 +223,18 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     }
 
     /**
+     * 创建仅单向投递的适配器。使用相同 Kafka 网关和线格式，不取得回复订阅或等待响应的计时器。
+     * @param settings Kafka 配置，不可为空。
+     * @param observer 传输观测器，不可为空。
+     * @param consumerExecution 受管消费者执行策略，不可为空。
+     * @return 单向适配器，调用方负责关闭。
+     */
+    public static KafkaRpcAdapter onewayOnly(final KafkaRpcSettings settings, final RpcTransportObserver observer,
+            final KafkaRpcConsumerExecution consumerExecution) {
+        return new KafkaRpcAdapter(settings, null, observer, consumerExecution, null, true);
+    }
+
+    /**
      * 创建 Kafka RPC 适配器。
      *
      * @param settings Kafka RPC 配置；不可为空。
@@ -242,8 +267,15 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
             final RpcTransportObserver observer,
             final KafkaRpcConsumerExecution consumerExecution,
             final java.util.concurrent.ScheduledExecutorService timer) {
+        this(settings, gateway, observer, consumerExecution, timer, false);
+    }
+
+    KafkaRpcAdapter(final KafkaRpcSettings settings, final KafkaRpcMessageGateway gateway,
+            final RpcTransportObserver observer, final KafkaRpcConsumerExecution consumerExecution,
+            final java.util.concurrent.ScheduledExecutorService timer, final boolean onewayOnly) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.observer = Objects.requireNonNull(observer, "observer");
+        this.onewayOnly = onewayOnly;
         KafkaRpcMessageGateway currentGateway = gateway == null
                 ? new ApacheKafkaRpcMessageGateway(settings, this::observe,
                         Objects.requireNonNull(consumerExecution, "consumerExecution"))
@@ -252,12 +284,11 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         KafkaRpcPendingRequests currentPendingRequests = null;
         try {
             this.topicResolver = new KafkaRpcTopicResolver(settings.topicPrefix());
-            currentPendingRequests = new KafkaRpcPendingRequests(
-                    settings.pendingCapacity(),
-                    this::observe,
-                    name(), timer);
+            if (!onewayOnly) {
+                currentPendingRequests = new KafkaRpcPendingRequests(settings.pendingCapacity(), this::observe, name(), timer);
+            }
             this.pendingRequests = currentPendingRequests;
-            ensureReplySubscription(settings.replyTopic());
+            if (!onewayOnly) ensureReplySubscription(settings.replyTopic());
         } catch (RuntimeException | Error ex) {
             throw rollbackConstruction(currentGateway, currentPendingRequests, ex);
         }
@@ -285,6 +316,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
      */
     @Override
     public CompletionStage<RpcResponse> request(final RpcRequest request) {
+        if (onewayOnly) throw ZeroException.of(RpcErrorCode.CONTRACT_INVALID);
         RpcRequest current = validate(request, RpcMode.REQUEST_RESPONSE);
         ensureReplySubscription(current.replyTopic());
         CompletableFuture<RpcResponse> responseFuture = pendingRequests.register(current);
@@ -296,14 +328,18 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         catch (RuntimeException | Error failure) { sent = CompletableFuture.failedFuture(failure); }
         sent.whenComplete((ignored, throwable) -> {
             if (throwable != null) {
+                Throwable failure = unwrap(throwable);
+                RpcErrorCode code = failure instanceof ZeroException zero
+                        && RpcErrorCode.TRANSIENT_TRANSPORT_FAILURE.code().equals(zero.errorCode().code())
+                        ? RpcErrorCode.TRANSIENT_TRANSPORT_FAILURE : RpcErrorCode.TRANSPORT_UNAVAILABLE;
                 observe(RpcTransportEventType.SEND_FAILED, current, topicResolver.requestTopic(current),
-                        current.group(), RpcErrorCode.TRANSPORT_UNAVAILABLE, "send kafka rpc request failed");
+                        current.group(), code, "send kafka rpc request failed");
                 pendingRequests.fail(
                         current.correlationId(),
                         responseFuture,
-                        RpcErrorCode.TRANSPORT_UNAVAILABLE,
+                        code,
                         "send kafka rpc request failed",
-                        unwrap(throwable));
+                        failure);
             } else {
                 observe(RpcTransportEventType.REQUEST_SENT, current, topicResolver.requestTopic(current),
                         current.group(), null, "kafka rpc request sent");
@@ -322,6 +358,9 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     @Override
     public CompletionStage<Void> oneway(final RpcRequest request) {
         RpcRequest current = validate(request, RpcMode.ONEWAY);
+        if (onewayOnly && (current.topic().isBlank() || current.group().isBlank() || !current.replyTopic().isEmpty())) {
+            throw ZeroException.of(RpcErrorCode.INVALID_REQUEST);
+        }
         return sendRequest(current).whenComplete((ignored, throwable) -> {
             if (throwable != null) {
                 observe(RpcTransportEventType.SEND_FAILED, current, topicResolver.requestTopic(current),
@@ -371,6 +410,9 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
             RpcHandler current = Objects.requireNonNull(handler, "handler");
             String requestTopic = topic == null || topic.isBlank() ? topicResolver.requestTopic(serviceName) : topic;
             RequestSubscription subscription = new RequestSubscription(requestTopic, effectiveGroup(group));
+            if (publicationListeners.containsKey(subscription)) {
+                throw ZeroException.of(RpcErrorCode.CONTRACT_INVALID, "kafka subscription already registered", null);
+            }
             registerLinearized(route, current, subscription);
         }
     }
@@ -427,6 +469,110 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     }
 
     /**
+     * 将一个单向发布的签名路由绑定到本地独立消费组。同一记录供不同组读取，签名组是发布标识。
+     * @param publisher 签名发布职责。
+     * @param port 签名发布端口。
+     * @param topic 实际共享主题，也必须出现在签名中。
+     * @param consumerGroup 本订阅的 Kafka 消费组。
+     * @param publicationGroup 所有订阅共用的签名发布标识。
+     * @param handler 本订阅的实际处理器。
+     * @return 拥有该精确 topic/group 注册的释放句柄。
+     */
+    public RpcHandlerRegistration registerOnewayPublication(final String publisher, final String port,
+            final String topic, final String consumerGroup, final String publicationGroup, final RpcHandler handler) {
+        if (topic == null || topic.isBlank() || consumerGroup == null || consumerGroup.isBlank()
+                || publicationGroup == null || publicationGroup.isBlank()) {
+            throw new IllegalArgumentException("explicit kafka publication topic and groups required");
+        }
+        var subscription = new RequestSubscription(topic, consumerGroup);
+        var publication = new PublicationRoute(new RpcRoute(publisher, port), topic, publicationGroup,
+                Objects.requireNonNull(handler, "handler"));
+        var listener = new KafkaRpcMessageListener() {
+            @Override public void onMessage(final KafkaRpcMessage message) { onMessageAsync(message); }
+            @Override public CompletionStage<Void> onMessageAsync(final KafkaRpcMessage message) {
+                return consumeRequest(message, publication);
+            }
+        };
+        synchronized (registrationLifecycleMonitor) {
+            requireOpen();
+            if (!onewayOnly || exclusiveRequestDrain != null || publicationListeners.containsKey(subscription)
+                    || requestSubscriptionReferences.containsKey(subscription)) {
+                throw ZeroException.of(RpcErrorCode.CONTRACT_INVALID, "kafka publication subscription unavailable", null);
+            }
+            subscribeRequestTopic(subscription, listener);
+            publicationListeners.put(subscription, listener);
+        }
+        return () -> unregisterPublication(subscription, listener);
+    }
+
+    private void unregisterPublication(final RequestSubscription subscription, final KafkaRpcMessageListener listener) {
+        synchronized (registrationLifecycleMonitor) {
+            if (closed.get() || publicationListeners.get(subscription) != listener) return;
+            try {
+                gateway.unsubscribe(subscription.topic(), subscription.group(), listener);
+            } catch (RuntimeException | Error failure) {
+                throw KafkaRpcResourceException.sanitize("unsubscribe kafka publication failed", failure);
+            }
+            publicationListeners.remove(subscription);
+        }
+    }
+
+    private record PublicationRoute(RpcRoute route, String topic, String group, RpcHandler handler) {
+        boolean accepts(final RpcRequest request) {
+            return route.serviceName().equals(request.serviceName()) && route.methodName().equals(request.methodName())
+                    && topic.equals(request.topic()) && group.equals(request.group());
+        }
+    }
+
+    /**
+     * 等待一个已登记请求订阅首次取得分区，供独占消费者在发布就绪前使用。
+     * 普通注册继续异步。返回后仍可能重平衡或关闭，调用方负责其后续生命周期。
+     * @param topic 已登记的请求主题。
+     * @param group 已登记的请求消费组，空白使用本适配器默认组。
+     * @param timeout 正等待期限，最多五分钟。
+     */
+    public void awaitRequestAssignment(final String topic, final String group, final Duration timeout) {
+        if (topic == null || topic.isBlank() || timeout == null || timeout.isZero() || timeout.isNegative()
+                || timeout.compareTo(Duration.ofMinutes(5)) > 0) {
+            throw new IllegalArgumentException("invalid kafka rpc assignment observation");
+        }
+        String actualGroup = effectiveGroup(group);
+        synchronized (registrationLifecycleMonitor) {
+            requireOpen();
+            var subscription = new RequestSubscription(topic, actualGroup);
+            if (!requestSubscriptionReferences.containsKey(subscription) && !publicationListeners.containsKey(subscription)) {
+                throw KafkaRpcResourceException.create("kafka rpc request subscription is not registered");
+            }
+        }
+        gateway.awaitAssignment(topic, actualGroup, timeout);
+    }
+
+    /**
+     * 在注册前选择独占请求排空。此 adapter 的所有入站主题须由本实例永久退役。
+     * 共享消费组或交给其他实例接续的请求主题应使用普通注册。
+     */
+    public void enableExclusiveRequestDrain() {
+        synchronized (registrationLifecycleMonitor) {
+            requireOpen();
+            if (onewayOnly || exclusiveRequestDrain != null || !requestSubscriptionReferences.isEmpty()) {
+                throw new IllegalStateException("exclusive kafka request drain must be enabled once before registration");
+            }
+            exclusiveRequestDrain = new KafkaRpcRequestDrain();
+        }
+    }
+
+    /**
+     * 停止接纳独占主题上的后续消息，等待已接纳处理和真实回复提交终结。
+     * 新消息无需业务执行或回复，随本实例主题退役。调用方按原关闭期限观察后再关闭 adapter。
+     * @return 可独立取消的观察阶段，重复调用幂等。
+     */
+    public CompletionStage<Void> sealExclusiveRequests() {
+        var drain = exclusiveRequestDrain;
+        if (drain == null) throw new IllegalStateException("exclusive kafka request drain is not enabled");
+        return drain.seal();
+    }
+
+    /**
      * 关闭 Kafka RPC 适配器。
      *
      * @throws ZeroException 当关闭过程中被中断或网关关闭失败时抛出。
@@ -445,6 +591,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         handlers.clear();
         requestSubscriptionsByRoute.clear();
         requestSubscriptionReferences.clear();
+        publicationListeners.clear();
         replyTopics.clear();
             responseSendFailures.clear();
         if (failure != null) {
@@ -461,23 +608,23 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         return new RpcTransportSnapshot(
                 name(),
                 closed.get(),
-                pendingRequests.size(),
-                pendingRequests.capacity(),
+                onewayOnly ? 0 : pendingRequests.size(),
+                onewayOnly ? 0 : pendingRequests.capacity(),
                 requestSentCount.get(),
                 onewaySentCount.get(),
                 requestReceivedCount.get(),
                 requestRejectedCount.get(),
                 responseSentCount.get(),
                 sendFailureCount.get(),
-                pendingRequests.rejectedCount(),
-                pendingRequests.timeoutCount(),
+                onewayOnly ? 0 : pendingRequests.rejectedCount(),
+                onewayOnly ? 0 : pendingRequests.timeoutCount(),
                 consumerRestartCount.get(),
                 Map.of(
                         "replyTopicCount", String.valueOf(replyTopics.size()),
                         "requestSubscriptionCount", String.valueOf(requestSubscriptionReferences.size()),
-                        "pendingRegisteredCount", String.valueOf(pendingRequests.registeredCount()),
-                        "pendingCompletedCount", String.valueOf(pendingRequests.completedCount()),
-                        "pendingFailedCount", String.valueOf(pendingRequests.failedCount())));
+                        "pendingRegisteredCount", String.valueOf(onewayOnly ? 0 : pendingRequests.registeredCount()),
+                        "pendingCompletedCount", String.valueOf(onewayOnly ? 0 : pendingRequests.completedCount()),
+                        "pendingFailedCount", String.valueOf(onewayOnly ? 0 : pendingRequests.failedCount())));
     }
 
     private CompletionStage<Void> sendRequest(final RpcRequest request) {
@@ -506,6 +653,20 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
     }
 
     private CompletionStage<Void> onRequestMessageAsync(final KafkaRpcMessage message) {
+        var drain = exclusiveRequestDrain;
+        if (drain == null) return consumeRequest(message, null);
+        if (!drain.enter()) return CompletableFuture.completedStage(null);
+        try {
+            var actual = consumeRequest(message, null);
+            actual.whenComplete((ignored, failure) -> drain.release());
+            return actual;
+        } catch (RuntimeException | Error failure) {
+            drain.release();
+            throw failure;
+        }
+    }
+
+    private CompletionStage<Void> consumeRequest(final KafkaRpcMessage message, final PublicationRoute publication) {
         final KafkaRpcEnvelope envelope;
         try {
             envelope = envelopeCodec.decode(message.value());
@@ -519,10 +680,16 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         RpcRequest request = envelope.request();
         observe(RpcTransportEventType.REQUEST_RECEIVED, request, message.topic(), request.group(),
                 null, "kafka rpc request received");
+        if (onewayOnly && !acceptsOneway(request, message.topic(), publication)) {
+            observe(RpcTransportEventType.REQUEST_REJECTED, request, message.topic(), request.group(),
+                    RpcErrorCode.INVALID_REQUEST, "oneway kafka route or mode rejected");
+            return CompletableFuture.completedFuture(null);
+        }
         if (!request.timeoutAt().isAfter(Instant.now())) {
             return reject(request, RpcErrorCode.REQUEST_TIMEOUT, "rpc request already timed out");
         }
-        RpcHandler handler = handlers.get(new RpcRoute(request.serviceName(), request.methodName()));
+        RpcHandler handler = publication == null
+                ? handlers.get(new RpcRoute(request.serviceName(), request.methodName())) : publication.handler();
         if (handler == null) {
             return reject(request, RpcErrorCode.SERVICE_NOT_FOUND,
                     "rpc handler not found: " + request.serviceName() + "#" + request.methodName());
@@ -533,7 +700,8 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         }
         CompletionStage<SecurityContext> verified;
         try {
-            verified = securityMetadataVerifier.verify(request.securityMetadata(), Instant.now());
+            verified = onewayOnly ? RpcRequestAssertion.verify(request, securityMetadataVerifier)
+                    : securityMetadataVerifier.verify(request.securityMetadata(), Instant.now());
         } catch (RuntimeException exception) {
             return reject(request, RpcErrorCode.INVALID_REQUEST, "rpc security metadata rejected");
         }
@@ -570,6 +738,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
             }
             stage = Objects.requireNonNull(handler.handle(request), "handlerStage");
         } catch (RuntimeException | Error ex) {
+            if (onewayClosed(ex)) return CompletableFuture.failedFuture(ex);
             observe(RpcTransportEventType.HANDLER_FAILED, request, topicResolver.requestTopic(request),
                     request.group(), RpcErrorCode.HANDLER_FAILED, messageOf(ex));
             if (request.mode() == RpcMode.ONEWAY) {
@@ -579,6 +748,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         }
         CompletionStage<CompletionStage<Void>> completion = stage.handle((response, throwable) -> {
             if (throwable != null) {
+                if (onewayClosed(throwable)) return CompletableFuture.failedFuture(unwrap(throwable));
                 observe(RpcTransportEventType.HANDLER_FAILED, request, topicResolver.requestTopic(request),
                         request.group(), RpcErrorCode.HANDLER_FAILED, messageOf(unwrap(throwable)));
                 if (request.mode() == RpcMode.ONEWAY) {
@@ -602,6 +772,21 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
             return sendResponse(request.replyTopic(), current);
         });
         return completion.thenCompose(stageResult -> stageResult);
+    }
+
+    private boolean acceptsOneway(final RpcRequest request, final String topic, final PublicationRoute publication) {
+        if (request.mode() != RpcMode.ONEWAY || !request.replyTopic().isEmpty() || !topic.equals(request.topic())) {
+            return false;
+        }
+        if (publication != null) return publication.accepts(request);
+        var subscription = requestSubscriptionsByRoute.get(new RpcRoute(request.serviceName(), request.methodName()));
+        return subscription != null && topic.equals(subscription.topic()) && request.group().equals(subscription.group());
+    }
+
+    /** 停止接收时保留未处理的偏移，正常业务失败仍作为终态消费。 */
+    private boolean onewayClosed(final Throwable failure) {
+        return onewayOnly && unwrap(failure) instanceof ZeroException zero
+                && RpcErrorCode.CLOSED.code().equals(zero.errorCode().code());
     }
 
     private CompletionStage<Void> reject(final RpcRequest request, final ErrorCode errorCode, final String message) {
@@ -778,16 +963,22 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
             final KafkaRpcResourceException primary) {
         KafkaRpcResourceException failure = primary;
         for (RequestSubscription subscription : requestSubscriptionReferences.keySet()) {
-            try {
-                gateway.unsubscribe(subscription.topic(), subscription.group(), requestListener);
-            } catch (RuntimeException | Error ex) {
-                failure = KafkaRpcResourceException.merge(
-                        failure,
-                        ex,
-                        "close kafka rpc request subscription failed");
-            }
+            failure = closeRequestSubscription(subscription, requestListener, failure);
+        }
+        for (var entry : publicationListeners.entrySet()) {
+            failure = closeRequestSubscription(entry.getKey(), entry.getValue(), failure);
         }
         return failure;
+    }
+
+    private KafkaRpcResourceException closeRequestSubscription(final RequestSubscription subscription,
+            final KafkaRpcMessageListener listener, final KafkaRpcResourceException primary) {
+        try {
+            gateway.unsubscribe(subscription.topic(), subscription.group(), listener);
+            return primary;
+        } catch (RuntimeException | Error failure) {
+            return KafkaRpcResourceException.merge(primary, failure, "close kafka rpc request subscription failed");
+        }
     }
 
     private KafkaRpcResourceException closeReplySubscriptions(
@@ -808,6 +999,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
 
     private KafkaRpcResourceException closePendingRequests(
             final KafkaRpcResourceException primary) {
+        if (onewayOnly) return primary;
         try {
             pendingRequests.close();
             return primary;
@@ -891,7 +1083,7 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
                 counter.incrementAndGet();
                 return counter;
             }
-            subscribeRequestTopic(key);
+            subscribeRequestTopic(key, requestListener);
             return new AtomicInteger(1);
         });
     }
@@ -917,15 +1109,15 @@ public final class KafkaRpcAdapter implements RpcTransport, RpcHandlerRegistry, 
         });
     }
 
-    private void subscribeRequestTopic(final RequestSubscription subscription) {
+    private void subscribeRequestTopic(final RequestSubscription subscription, final KafkaRpcMessageListener listener) {
         try {
-            gateway.subscribe(subscription.topic(), subscription.group(), requestListener);
+            gateway.subscribe(subscription.topic(), subscription.group(), listener);
         } catch (RuntimeException | Error ex) {
             KafkaRpcResourceException failure = KafkaRpcResourceException.sanitize(
                     "subscribe kafka rpc request topic failed",
                     ex);
             try {
-                gateway.unsubscribe(subscription.topic(), subscription.group(), requestListener);
+                gateway.unsubscribe(subscription.topic(), subscription.group(), listener);
             } catch (RuntimeException | Error cleanupFailure) {
                 failure = KafkaRpcResourceException.merge(
                         failure,
