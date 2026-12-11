@@ -1,6 +1,7 @@
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import javax.tools.ToolProvider;
 
 /** Compiles a small consumer against installed core contract artifacts. */
 public final class VerifyApiCompatibilityConsumer {
@@ -32,10 +33,9 @@ public final class VerifyApiCompatibilityConsumer {
                 "zero-protocol/target/classes",
                 "zero-rpc-common/target/classes",
                 "zero-data/target/classes").stream().reduce((left, right) -> left + separator + right).orElseThrow();
-        Process process = new ProcessBuilder("javac", "-source", "21", "-target", "21",
-                "-cp", classpath, "-d", classes.toString(), source.toString())
-                .redirectErrorStream(true).inheritIO().start();
-        if (process.waitFor() != 0) {
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "21",
+                "-cp", classpath, "-d", classes.toString(), source.toString());
+        if (result != 0) {
             throw new IllegalStateException("consumer compilation failed");
         }
         System.out.println("api-compatibility-consumer=ok|modules=5|java=21");

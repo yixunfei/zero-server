@@ -43,6 +43,8 @@ class KcpBoundaryTest {
                     peer.pump();
                 }
                 assertTrue(connection.isClosed());
+                // 会话先标记关闭，事件循环随后登记这次失败。
+                peer.until(() -> fixture.server.failureCount() > 0);
                 assertEquals(1, fixture.server.failureCount());
             }
         }
