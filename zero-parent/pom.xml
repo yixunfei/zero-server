@@ -30,7 +30,7 @@
         <kafka.clients.version>4.2.0</kafka.clients.version>
         <gson.version>2.13.2</gson.version>
         <mongodb.driver.version>5.9.2</mongodb.driver.version>
-        <jedis.version>8.0.1</jedis.version>
+        <jedis.version>8.0.2</jedis.version>
         <nacos.client.version>3.2.3</nacos.client.version>
         <postgresql.jdbc.version>42.7.13</postgresql.jdbc.version>
         <bouncycastle.version>1.80</bouncycastle.version>
