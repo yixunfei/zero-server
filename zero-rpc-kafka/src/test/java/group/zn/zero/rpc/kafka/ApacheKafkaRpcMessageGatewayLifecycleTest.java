@@ -26,6 +26,7 @@ import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -34,6 +35,31 @@ import org.junit.jupiter.api.Test;
  * @author zn
  */
 class ApacheKafkaRpcMessageGatewayLifecycleTest {
+    /** 订阅启动不代表分区就绪，取消后的旧消费者不能继续被视为就绪。 */
+    @Test void consumerReadinessRequiresActualPartitionAssignment() throws Exception {
+        var consumer = new MockConsumer<String, byte[]>(OffsetResetStrategy.EARLIEST);
+        var emptyPolled = new CountDownLatch(1);
+        consumer.schedulePollTask(() -> {
+            consumer.rebalance(List.of());
+            emptyPolled.countDown();
+        });
+        var factory = new TestClientFactory(new MockProducer<>(), () -> consumer);
+        KafkaRpcMessageListener listener = message -> { };
+        try (var gateway = new ApacheKafkaRpcMessageGateway(settings(), RpcTransportObserver.noop(), factory)) {
+            gateway.subscribe("readiness", "startup", listener);
+            assertTrue(emptyPolled.await(2, TimeUnit.SECONDS));
+            assertThrows(KafkaRpcResourceException.class,
+                    () -> gateway.awaitAssignment("readiness", "startup", Duration.ofMillis(25)));
+            var partition = new TopicPartition("readiness", 0);
+            consumer.updateBeginningOffsets(Map.of(partition, 0L));
+            consumer.schedulePollTask(() -> consumer.rebalance(List.of(partition)));
+            gateway.awaitAssignment("readiness", "startup", Duration.ofSeconds(2));
+            gateway.unsubscribe("readiness", "startup", listener);
+            assertThrows(KafkaRpcResourceException.class,
+                    () -> gateway.awaitAssignment("readiness", "startup", Duration.ofSeconds(2)));
+        }
+    }
+
     /** 生产者默认接受 codec 上限且保留应用显式覆盖。 */
     @Test void producerRequestBudgetMatchesEnvelopeLimit() {
         for (int maximum : new int[] {KafkaRpcEnvelopeCodec.MAX_ENVELOPE_BYTES + 1024 * 1024, 2_000_000}) {

@@ -14,16 +14,10 @@ public record StateCommitRequest<T>(
         Objects.requireNonNull(resource, "resource");
         Objects.requireNonNull(lease, "lease");
         Objects.requireNonNull(expectedVersion, "expectedVersion");
-        requireText(requestId, "requestId");
+        StateCommitKey.validateRequestId(requestId);
         if (!resource.equals(lease.resource())) {
             throw new IllegalArgumentException("lease resource does not match request resource");
         }
     }
 
-    private static void requireText(final String value, final String name) {
-        Objects.requireNonNull(value, name);
-        if (value.isBlank()) {
-            throw new IllegalArgumentException(name + " must not be blank");
-        }
-    }
 }

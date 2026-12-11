@@ -1,6 +1,21 @@
 # 日志与可观测性设计
 
+## 2026-11-07 自定义 Service 调用追踪
+
+生成 Service 可为 Kafka 参与服务选择有界内存记录。跨进程父上下文随请求签名，接收侧经过可信门后恢复。逻辑调用、原收据、owner 定位、消息传输和目标执行按实际路径记录。已选择的进程可读取有界快照，关闭观察在业务排空之后进行。真实 Kafka/PostgreSQL 已验证父子链、异步续段、签名拒绝和关闭。源端采样为 0 时，接收端仍保留不采样标志。实际证据和外部出口进度见 [plan027](../plans/plan027-需求驱动架构与运行闭环.md)。
+
+## 2026-11-06 RPC有界诊断选择（Goal027实施中）
+
+生成RPC工程的`runtime.rpc.trace.enabled`默认false；选中后QueryRuntime独占内存出口和QueryTracing，借用自定义出口与自动取得冲突会在资源前拒绝。采样是本地上限，0仅传播不记录，上游未采样不会被重新开启。活跃span、实际导出和保留记录各自有界，满额/淘汰有计数；关闭依次观察活跃与导出阶段，各有配置的资源关闭预算。
+
+关闭时最多一次未完成报告和一次完成报告输出到stderr，固定记录含父子标识、时间和结果分类，汇总含实际活跃/遗漏/淘汰/失败；按span ID识别重复记录，不打印载荷、身份材料、任意属性或异常原文。输出失败不能伪装成功，标准流借用不关闭；不承诺OS写入墙钟硬期限。此出口是有限诊断记录，不是OTLP、外部平台或完整历史。基础及生成接线已验，实际跨进程链路仍未验，见plan027/M19/shared-config。
+
+
 2026-10-11：GameRuntime.healthSnapshot 提供缓存状态的 READINESS，STARTUP 保留为历史。Production Adapter 报告的 runtime/settings 字段提供安全原因码、在途数及有效预算；读取不触发 IO，降级/恢复中不报告就绪。
+
+## 2026-10-07 告警 YAML 导出边界
+
+`PrometheusAlertRuleExporter` 在导出时拒绝 ISO 控制字符、Unicode 行/段分隔符、YAML 禁止的 U+FFFE/U+FFFF 和孤立 UTF-16 代理项，指标和标签键必须是合法 PromQL 标识符。组名、告警名、表达式和摘要均输出带引号的 YAML 字符串；标签值先做 PromQL 转义，再随表达式做 YAML 转义。按码点校验保留合法补充字符（如 emoji）；中文、引号、反斜杠及 `: #` 文本保留原语义。配置含非法 Unicode、换行或非法标识符需修正后重新导出，不能把完整 PromQL 表达式填入 metricName。
 
 ## 2026-10-05 Kafka 成功事件开销
 
@@ -109,7 +124,7 @@ processor 无法绕过终端复验；附加 `SensitiveFieldPolicy` 只能增加�
 - `MetricSample`：值、标签和值发生时间；标签必须与定义 schema 完全匹配。
 - `MetricRegistry` / `InMemoryMetricRegistry`：定义注册、样本记录和不可变快照。
 - `SystemMetricCollector`：显式采集 JVM 内存、线程、GC、CPU、磁盘和网络接口状态。
-- `PrometheusExporter`：确定性 Prometheus 文本导出；`PrometheusHttpEndpoint`：显式 bind/stop 的 JDK HTTP `/metrics` 与 `/health`，使用外部管理的异步执行器，支持 Bearer token；非回环必须配置 token。TLS 由部署入口提供。
+- `PrometheusExporter`：确定性 Prometheus 文本导出；`PrometheusHttpEndpoint`：显式 bind/stop 的 JDK HTTP `/metrics`、存活 `/health` 与业务就绪 `/ready`，使用外部管理的异步执行器，支持 Bearer token；非回环必须配置 token。TLS 由部署入口提供。
 - `GrafanaDashboardTemplate`：最小 dashboard JSON 模板生成。
 - `AlertRule` / `AlertEvaluator` / `AlertSink`：本地告警评估与落地扩展点。
 - `PrometheusAlertRuleExporter`：Prometheus alert rules YAML 导出。
@@ -183,3 +198,62 @@ mvn -Pbenchmarks -pl :zero-benchmarks -am -DskipTests package
 ## 2026-09-17 报告核实修订
 
 InMemoryMetricRegistry 是本地样本历史，默认保留最近 4096 条，支持配置 sampleCapacity；满时淘汰最早样本并增加 droppedSamples。它不提供生产计数器聚合语义，历史导出仅覆盖保留窗口。
+
+## 存活与业务就绪
+
+PrometheusHttpEndpoint 的 /health 只证明 HTTP 端点存活，不能证明业务可以接流量。新增 /ready：注入的 BooleanSupplier 返回 true 时 200，否则 503；探针抛异常时以稳定 ZERO-MONITOR-SYSTEM-PROBE-FAILED 错误码返回 503。旧构造器未提供探针，/ready 默认 503。三条路径使用相同 Bearer 认证。
+
+应用应把运行时、listener 和所需依赖的检查结果汇总为一个线程安全快照；探针仅读取，不能在 HTTP 请求中连接数据库或阻塞等待。例如在组合根接入应用自己维护的 AtomicBoolean：
+
+~~~java
+AtomicBoolean acceptingTraffic = new AtomicBoolean(false);
+PrometheusHttpEndpoint endpoint = new PrometheusHttpEndpoint(
+        bindAddress, registry, managedHttpExecutor, bearerToken, acceptingTraffic::get);
+// runtime/listener 启动且应用依赖检查通过后设置 true；失联和排空前设为 false。
+~~~
+
+该标记由应用生命周期与既有健康采样更新；框架不会自动替你检查所有依赖。本地模板另通过 LocalGameLifecycle 的就绪文件供开发入口管理，不自动创建上述 HTTP 端点。
+
+## 文本输出边界（2026-10-07）
+
+日志除 C0/DEL/C1 外，还转义 Unicode 行/段分隔符及双向控制符。Prometheus HELP 与 label 共用转义规则，反斜杠、换行及 label 引号按文本格式处理；CR/LF 都变为字面量 `\n`。MetricContract 仍在模型入口拒绝控制字符，输出层转义属于纵深防御。
+
+本地统一入口默认保持单行错误；`ZERO_DEBUG=1` 开启 Java/PowerShell 栈诊断。停止后清理令牌控制文件，保留日志以支持诊断，见 [迁移说明](migrations/20261007-full-code-audit-remediation.zh-CN.md)。
+
+## 当前 JVM 独立生成（2026-10-24）
+
+`monitor.jvm-local-v1` 已交付固定11定义/最多17series、不可变采样帧、单调3×interval新鲜度及本机三端点强制Bearer；新入口无显式timestamp，旧export保留timestamp但按family连续输出。未知样本省略，失败组不沿用旧值，过期只保留服务状态，不接入旧历史registry推导counter或进程内告警器。
+
+生成四条Prometheus规则及六面板，真实抓取/PromQL/规则firing和恢复已验证。默认lint的两个_count gauge命名建议保留，Grafana未实例导入。JVM ready不代表业务接流量；业务埋点、跨profile、远程/TLS/RBAC、部署通知、容量/SLO延后。见[指南](guides/monitor-generation.zh-CN.md)和[迁移](migrations/20261024-monitor-generation.zh-CN.md)。
+
+本机运维固定组合 `ops.local-v1` 的生命周期为 GM 业务/审批/CAS 准入关闭 → monitor 采样/发布/监听和执行域关闭 → GM 网络和执行域关闭。Netty 5 秒、GM 3 秒、monitor 累计 3 秒为等待预算，不是进程硬退出期限；维护 ON 不改变 monitor ready。审计与进程内状态语义沿用独立 GM。见[组合指南](guides/local-operations-generation.zh-CN.md)。
+
+
+## 游戏接入固定指标（2026-10-28）
+
+账号/房间两个现有组合现在在游戏进程的受 Bearer 保护 /metrics 中输出固定六序列：zero_game_connections、zero_game_requests_in_flight，以及 zero_game_requests_total 的 success/error/busy/invalid 四类 outcome。只统计已解码文本请求；ping/pong、原始 TCP、解码前超限帧不计请求。连接关闭只减少连接计数，已准入请求等待处理完成后才减少在途。进程重启归零，不增加动态身份标签。
+
+MonitorService 的可选定义/只读快照由构造器显式注入；合并仍限制64定义、64样本、64KiB。附加失败保留 JVM，输出 zero_monitor_additional_metrics_up=0 与累计 zero_monitor_additional_metrics_failures_total，恢复时 up=1；禁止附加样本冒充 JVM 或诊断序列。采样使用已有 HTTP 执行器，不新增线程或读取业务 owner 状态。
+
+本组合 /ready 仅说明 JVM 采样新鲜和探针成功，附加失败不改变它；不得据其推导依赖健康或流量准入。面板显示业务入口计数，不预设生产告警阈值；房间/资产/结算指标及跨进程聚合仍待独立契约。迁移与验证见 [游戏接入指标](migrations/20261028-account-room-ingress-metrics.zh-CN.md)。旧日期的“业务埋点未实现”是该时点的历史范围。
+
+## 2026-11-06 TraceContext基础边界
+
+TraceContext是标准长度小写hex的trace/span标识及显式sampled，区别于日志中的自由格式关联ID。TraceSampler.never输出未采样标志；外部标志不能授权身份。作用域按后开先关关闭，非法名称在取得scope前拒绝，导出模型/提交失败不遗留pending观察。原quality及0.x调用方影响见[本轮迁移](migrations/20261105-demand-driven-architecture.zh-CN.md)。当前RPC仍仅有traceId关联，真正父子span/异步和有界安全导出还在M19实施，不能称已完整分布式追踪。
+# 2026-11-06 查询追踪装配进展（非完整跨进程验收）
+
+QueryRuntime可显式借用QueryTracing，旧构造仍只提供关联标识。父上下文经RPC可选字段和Kafka v2传播，未启用时v1字节保持；必须先升级接收端。身份和权限仍独立校验，非法父不作为可信上下文。用户异步任务使用TraceRuntime.capture显式传播，框架不能自动绑定任意future续段。
+
+QueryTracing只记录固定标签/失败分类，原业务stage不变，导出失败独立计数。活跃span与真实导出在途分别有界，没有后台队列；关闭先等活跃span实际结束再排空出口，各阶段最多C，合计观察等待最多2C，出口同步代码须自身有界。容量满/关闭遗漏以计数呈现；关闭超时保留责任，后续补清理仍报告首次失败。组合根先关闭QueryRuntime再关闭拥有出口的QueryTracing。
+
+受控线程和独立本进程业务替换已验证，真实Kafka双JVM、共享配置入口及外部出口未验；旧OTLP中立接口不因此变成可运行外部实现。详见plan027及M19/query-tracing/result.md，productionReady=false。
+
+## 2026-11-07 通用 Kafka 服务的本机 OTLP/HTTP
+
+按角色启用调用链诊断和本机 OTLP 出口后，生成工程装配 `zero-log-otlp-http`。通过 `127.0.0.1:<端口>/v1/traces` 发送已采样 span。每角色最多 32 个 span 共用一份资源、scope 和 HTTP 请求。现有 `trace.maxInflight` 约束等待及发送中的总数，批满时立即调度，低流量时按导出期限三分之一且至多 500 ms 的等待目标调度。字段限稳定服务名、框架 span、W3C 标识、时间和固定结果分类。Collector 部署可在接收后继续转发。见 [OTLP 规范](https://opentelemetry.io/docs/specs/otlp/) 和 [Collector Docker 文档](https://opentelemetry.io/docs/collector/install/docker/)。
+
+批次的等待及实际交换由首个 span 的 `runtime.rpc.trace.otlp.exportTimeoutMillis` 限制，响应体最多 4096 字节。真实回执后完成对应出口阶段。Collector 只返回部分拒收的数量，因此整批按出口失败计数。原业务阶段独立完成。业务排空后组合根关闭追踪，再在 `runtime.rpc.closeMillis` 预算内关闭该服务拥有的 HTTP 客户端及期限调度器。通过 `ServiceApplication.traceSnapshot` 查看有限 span 和实际导出失败数。
+
+CLI 与 Windows 的独立工程已用官方 Collector 和真实 Kafka 对照两个 JVM 的父级 ID。关闭 Collector 时确认业务成功与业务拒绝均照常返回，导出失败分别计数。导出启停、端口及 0.x 迁移见[本轮说明](migrations/20261105-demand-driven-architecture.zh-CN.md)。productionReady=false。
+
+上述 Kafka 和官方 Collector 回执对应逐条发送版本。批量候选已用生成组合根和本机测试接收器验证多 span 请求、实际回执和关闭，真实批量 Kafka/Collector 及正式性能仍待验证。

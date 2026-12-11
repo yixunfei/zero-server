@@ -4,7 +4,12 @@ import group.zn.zero.runtime.production.ProductionModule;
 import group.zn.zero.runtime.production.ProductionModuleFactory;
 import java.util.List;
 
-/** Independently installable postgresql integration; the existing enabled selector remains explicit. */
+/**
+ * Independently installable postgresql integration; the existing enabled selector remains explicit.
+ *
+ * <p>使用 PostgresqlRuntime.module(maximumConnections) 设置连接池上限，再在配置中启用数据源。
+ * 按数据库可用连接数分配每实例的池预算。</p>
+ */
 public final class PostgresqlRuntime {
     private PostgresqlRuntime() {
     }

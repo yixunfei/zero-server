@@ -14,7 +14,23 @@ public record ProjectScaffoldRequest(
         Path templateRoot,
         String selectedFromKeywords,
         List<String> components,
-        boolean force) {
+        boolean force,
+        ScaffoldSelections selections) {
+
+    /** Backward-compatible request constructor for direct codegen clients. */
+    public ProjectScaffoldRequest(
+            final String projectName,
+            final String packageName,
+            final Path outputDirectory,
+            final String zeroVersion,
+            final ScaffoldTemplate template,
+            final Path templateRoot,
+            final String selectedFromKeywords,
+            final List<String> components,
+            final boolean force) {
+        this(projectName, packageName, outputDirectory, zeroVersion, template, templateRoot,
+                selectedFromKeywords, components, force, ScaffoldSelections.defaults());
+    }
 
     public ProjectScaffoldRequest {
         projectName = requireText(projectName, "projectName");
@@ -28,6 +44,7 @@ public record ProjectScaffoldRequest(
         templateRoot = Objects.requireNonNull(templateRoot, "templateRoot").toAbsolutePath().normalize();
         selectedFromKeywords = Objects.requireNonNull(selectedFromKeywords, "selectedFromKeywords").trim();
         components = List.copyOf(Objects.requireNonNull(components, "components"));
+        selections = Objects.requireNonNull(selections, "selections");
         if (!projectName.matches("[A-Za-z0-9_.-]+")) {
             throw new IllegalArgumentException("projectName contains unsupported characters");
         }

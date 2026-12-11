@@ -29,4 +29,4 @@ java scripts/VerifyApiCompatibilityConsumer.java
 
 ## 能证明的范围
 
-当前 baseline 是开发预览的符号快照，不是历史发行版，也不构成完整二进制兼容承诺。独立消费者只覆盖其使用的 API；配置 key、协议 ID、provider ID、所有模块及完整 ABI 差异尚未纳入。后续增强见[路线图 P0-5](../optimization-roadmap.zh-CN.md)。
+当前 baseline 是开发预览的符号快照，不是历史发行版，也不构成完整二进制兼容承诺。独立消费者只覆盖其使用的 API；配置 key、协议 ID、provider ID、所有模块及完整 ABI 差异尚未纳入。后续增强按[原型生成路线](../planning/prototype-roadmap.zh-CN.md)准入，旧 P0-5 仅保留追踪含义。

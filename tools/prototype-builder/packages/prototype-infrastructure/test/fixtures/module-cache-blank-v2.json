@@ -1,0 +1,28 @@
+{
+  "schema": "zero.prototype.blueprint",
+  "schemaVersion": "2.0.0",
+  "project": {"id": "cache-probe", "name": "Cache Probe"},
+  "architecture": {
+    "roles": [
+      {
+        "id": "role.cache-probe",
+        "kind": "role",
+        "name": "Cache Probe",
+        "scope": "role",
+        "attributes": {"runtimeLocation": "local", "serviceFeatures": []}
+      }
+    ],
+    "moduleInstances": []
+  },
+  "extensions": {
+    "runtimeBoundary": {
+      "gameplay": "none",
+      "state": "local",
+      "deployment": "none",
+      "networkRequired": false,
+      "roomRequired": false,
+      "playersMutuallyVisible": false,
+      "onlineCapabilities": []
+    }
+  }
+}

@@ -25,6 +25,12 @@ public enum NetErrorCode implements ErrorCode {
      */
     SEND_FAILED("ZERO-NET-SEND-FAILED", "net message send failed"),
 
+    /** 发送准入后写期限耗尽；远端收到或业务提交情况未知，不得自动重发。 */
+    WRITE_TIMEOUT("ZERO-NET-WRITE-TIMEOUT", "network write timed out; remote outcome unknown"),
+
+    /** 请求总期限耗尽；此前阶段可能已产生副作用，不自动重发。 */
+    REQUEST_TIMEOUT("ZERO-NET-REQUEST-TIMEOUT", "network request deadline exceeded; execution outcome may be unknown"),
+
     /** 单连接关闭失败；与消息发送及服务器停止失败区分。 */
     CONNECTION_CLOSE_FAILED("ZERO-NET-CONNECTION-CLOSE-FAILED", "net connection close failed"),
 
@@ -41,11 +47,18 @@ public enum NetErrorCode implements ErrorCode {
      */
     HANDLER_FAILED("ZERO-NET-HANDLER-FAILED", "net handler failed"),
 
+    /** 业务处理器已永久停止准入，不再执行业务。 */
+    HANDLER_CLOSED("ZERO-NET-HANDLER-CLOSED", "network handler admission closed"),
+
     /**
      * 生产连接握手超时。
      */
     HANDSHAKE_TIMEOUT(ErrorCategory.PROTOCOL,
             "ZERO-NET-HANDSHAKE-TIMEOUT", "network handshake timed out"),
+
+    /** 部分应用帧或分片消息超过首字节起算的绝对读取期限。 */
+    PARTIAL_READ_TIMEOUT(ErrorCategory.PROTOCOL,
+            "ZERO-NET-PARTIAL-READ-TIMEOUT", "partial application read timed out"),
 
     /**
      * 生产连接握手被拒绝。

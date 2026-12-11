@@ -17,7 +17,7 @@ __OWNERSHIP_FILES__
   "summaryPrefix": __SUMMARY_PREFIX_JSON__,
   "prototype": true,
   "connectsExternalMiddleware": __EXTERNAL_COMPONENTS__,
-  "opensNetworkPorts": false,
+  "opensNetworkPorts": __OPENS_NETWORK_PORTS__,
   "runtimeProfile": "__RUNTIME_PROFILE__",
   "requiresExternalServices": __EXTERNAL_COMPONENTS__,
   "selectedComponents": [

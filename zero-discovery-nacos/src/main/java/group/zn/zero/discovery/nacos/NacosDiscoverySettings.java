@@ -1,6 +1,7 @@
 package group.zn.zero.discovery.nacos;
 
 import com.alibaba.nacos.api.PropertyKeyConst;
+import com.alibaba.nacos.api.naming.CommonParams;
 import group.zn.zero.core.config.ZeroConfig;
 import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.discovery.DiscoveryErrorCode;
@@ -49,6 +50,9 @@ public record NacosDiscoverySettings(
      */
     public static final String DEFAULT_NAMESPACE = "public";
 
+    /** 锁定SDK的真实属性；其GrpcConstants类未打入客户端发布jar。 */
+    private static final String SDK_REQUEST_RETRIES = "nacos.remote.client.grpc.retry.times";
+
     /**
      * 创建 Nacos 服务发现配置。
      *
@@ -69,6 +73,23 @@ public record NacosDiscoverySettings(
         }
         Objects.requireNonNull(healthUpdateMode, "healthUpdateMode");
         extraProperties = Map.copyOf(new LinkedHashMap<>(Objects.requireNonNull(extraProperties, "extraProperties")));
+        parseNotificationCapacity(extraProperties.getOrDefault(NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY, "1024"));
+        if (!"0".equals(extraProperties.getOrDefault(SDK_REQUEST_RETRIES, "0"))) {
+            throw ZeroException.of(DiscoveryErrorCode.NACOS_CONFIGURATION_ERROR,
+                    "Nacos automatic request retries must be disabled", null);
+        }
+    }
+
+    /** @return Actual bounded subscription/local notification slots; validated before SDK creation. */
+    public int notificationCapacity() {
+        return parseNotificationCapacity(extraProperties.getOrDefault(NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY, "1024"));
+    }
+
+    private static int parseNotificationCapacity(final String value) {
+        if (!value.matches("[1-9][0-9]{0,4}") || Integer.parseInt(value) > 65_536) {
+            throw ZeroException.of(DiscoveryErrorCode.NACOS_CONFIGURATION_ERROR, "invalid Nacos notification capacity", null);
+        }
+        return Integer.parseInt(value);
     }
 
     /**
@@ -196,7 +217,10 @@ public record NacosDiscoverySettings(
                 timeoutMillis,
                 loadCache,
                 healthMode,
-                Map.of());
+                Map.of(NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY,
+                        readRaw(config, NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY,
+                                NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY, NacosDiscoveryConfigKeys.ENV_NOTIFICATION_CAPACITY,
+                                propertyLookup, envLookup).orElse("1024")));
     }
 
     /**
@@ -207,9 +231,11 @@ public record NacosDiscoverySettings(
     public Properties toProperties() {
         Properties properties = new Properties();
         properties.putAll(extraProperties);
+        properties.remove(NacosDiscoveryConfigKeys.NOTIFICATION_CAPACITY);
         properties.setProperty(PropertyKeyConst.SERVER_ADDR, serverAddr);
         properties.setProperty(PropertyKeyConst.NAMESPACE, namespace);
-        properties.setProperty(PropertyKeyConst.CONFIG_REQUEST_TIMEOUT, Integer.toString(requestTimeoutMillis));
+        properties.setProperty(CommonParams.NAMING_REQUEST_TIMEOUT, Integer.toString(requestTimeoutMillis));
+        properties.setProperty(SDK_REQUEST_RETRIES, "0");
         properties.setProperty(PropertyKeyConst.NAMING_LOAD_CACHE_AT_START, Boolean.toString(namingLoadCacheAtStart));
         putIfPresent(properties, PropertyKeyConst.USERNAME, username);
         putIfPresent(properties, PropertyKeyConst.PASSWORD, password);

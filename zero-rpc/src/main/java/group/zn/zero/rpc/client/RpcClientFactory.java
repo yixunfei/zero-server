@@ -43,6 +43,9 @@ import java.util.concurrent.TimeUnit;
 /**
  * RPC common 接口客户端代理工厂。
  *
+ * <p>用共享的服务契约构造客户端代理。
+ * 异步接口的失败与超时通过返回阶段观察；把请求标识保留到调用完成，以便跨服务关联结果。</p>
+ *
  * @author zn
  */
 public final class RpcClientFactory {
@@ -68,6 +71,8 @@ public final class RpcClientFactory {
     private final RpcCorrelationIdGenerator correlationIdGenerator;
     /** Optional application-owned metadata assertion signer. */
     private final SecurityMetadataAssertion securityMetadataAssertion;
+    /** 显式借用的安全重试 owner；null 保持单次调用。 */
+    private final RpcRetryExecutor retryExecutor;
 
     /** 接口类型到服务描述符的实例级缓存。 */
     private final ConcurrentMap<Class<?>, RpcServiceDescriptor> descriptors = new ConcurrentHashMap<>();
@@ -148,11 +153,28 @@ public final class RpcClientFactory {
             final RpcCallOptions defaultOptions,
             final RpcCorrelationIdGenerator correlationIdGenerator,
             final SecurityMetadataAssertion assertion) {
+        this(transport, codecRegistry, defaultOptions, correlationIdGenerator, assertion, null);
+    }
+
+    /**
+     * 显式借用重试 owner；仅 idempotent 请求响应方法参与重试，其他方法仍只发送一次。
+     * 调用方负责业务幂等/去重和查询责任，工厂不关闭 owner 或 transport。
+     * @param transport 传输实现。
+     * @param codecRegistry 编解码注册表。
+     * @param defaultOptions 默认调用选项，总期限优先级保持。
+     * @param correlationIdGenerator 每次尝试独立关联号生成器。
+     * @param assertion 身份签名器，可空。
+     * @param retryExecutor 显式借用的重试 owner，可空表示关闭。
+     */
+    public RpcClientFactory(final RpcTransport transport, final RpcCodecRegistry codecRegistry,
+            final RpcCallOptions defaultOptions, final RpcCorrelationIdGenerator correlationIdGenerator,
+            final SecurityMetadataAssertion assertion, final RpcRetryExecutor retryExecutor) {
         this.transport = Objects.requireNonNull(transport, "transport");
         this.codecRegistry = Objects.requireNonNull(codecRegistry, "codecRegistry");
         this.defaultOptions = Objects.requireNonNull(defaultOptions, "defaultOptions");
         this.correlationIdGenerator = Objects.requireNonNull(correlationIdGenerator, "correlationIdGenerator");
         this.securityMetadataAssertion = assertion;
+        this.retryExecutor = retryExecutor;
     }
 
     /**
@@ -196,7 +218,8 @@ public final class RpcClientFactory {
                 descriptor,
                 options,
                 correlationIdGenerator,
-                securityMetadataAssertion);
+                securityMetadataAssertion,
+                retryExecutor);
         Object proxy = Proxy.newProxyInstance(
                 serviceInterface.getClassLoader(),
                 new Class<?>[]{serviceInterface},
@@ -255,6 +278,7 @@ public final class RpcClientFactory {
          */
         private final RpcCorrelationIdGenerator correlationIdGenerator;
         private final SecurityMetadataAssertion securityMetadataAssertion;
+        private final RpcRetryExecutor retryExecutor;
         private final Map<Method, MethodBinding> bindings;
 
         private CommonInterfaceInvocationHandler(
@@ -262,12 +286,14 @@ public final class RpcClientFactory {
                 final RpcServiceDescriptor service,
                 final RpcCallOptions options,
                 final RpcCorrelationIdGenerator correlationIdGenerator,
-                final SecurityMetadataAssertion securityMetadataAssertion) {
+                final SecurityMetadataAssertion securityMetadataAssertion,
+                final RpcRetryExecutor retryExecutor) {
             this.transport = transport;
             this.service = service;
             this.options = options;
             this.correlationIdGenerator = correlationIdGenerator;
             this.securityMetadataAssertion = securityMetadataAssertion;
+            this.retryExecutor = retryExecutor;
             this.bindings = compileBindings(service);
         }
 
@@ -294,7 +320,7 @@ public final class RpcClientFactory {
             long timeoutMillis = RpcCallContext.current().resolveTimeoutMillis(options, binding.descriptor().timeoutMillis());
             long startedAt = System.nanoTime();
             Instant timeoutAt = Instant.now().plusMillis(timeoutMillis);
-            CompletionStage<RpcResult<Object>> stage = invokeRemote(binding, args, timeoutAt);
+            CompletionStage<RpcResult<Object>> stage = invokeRemote(binding, args, timeoutAt, startedAt, timeoutMillis);
             if (binding.descriptor().asyncReturn()) {
                 return stage;
             }
@@ -304,23 +330,40 @@ public final class RpcClientFactory {
         private CompletionStage<RpcResult<Object>> invokeRemote(
                 final MethodBinding binding,
                 final Object[] args,
-                final Instant timeoutAt) {
+                final Instant timeoutAt,
+                final long startedAt,
+                final long timeoutMillis) {
             try {
-                return invokeEncoded(binding, args, timeoutAt);
+                RpcRequest request = encodeRequest(binding, args, timeoutAt);
+                RpcMethodDescriptor descriptor = binding.descriptor();
+                if (retryExecutor == null || !descriptor.idempotent() || descriptor.callMode() != RpcCallMode.REQUEST_RESPONSE) {
+                    return invokeRequest(descriptor, request);
+                }
+                // 只编码和捕获身份/父上下文一次；业务不得通过修改参数改变后续尝试。
+                byte[] payload = request.payload();
+                RpcCallContext callContext = RpcCallContext.current();
+                SecurityContext security = SecurityContextBridge.current().orElse(null);
+                return retryExecutor.execute(request, startedAt, timeoutMillis, until -> RpcCallContext.with(callContext, () -> {
+                    java.util.function.Supplier<CompletionStage<RpcResult<Object>>> send = () -> invokeRequest(descriptor,
+                            new RpcRequest(correlationIdGenerator.nextCorrelationId(), request.replyTopic(), request.serviceName(),
+                                    request.methodName(), request.traceId(), until, request.mode(), request.topic(), request.group(),
+                                    request.partitionKey(), request.securityMetadata(), payload, request.traceParent()));
+                    return security == null ? SecurityContextBridge.without(send) : SecurityContextBridge.with(security, send);
+                }));
             } catch (RuntimeException | Error failure) {
                 return CompletableFuture.completedFuture(failureResult(binding.descriptor(), null, failure));
             }
         }
 
         /** 请求构造失败也必须遵守 RpcResult 契约。 */
-        private CompletionStage<RpcResult<Object>> invokeEncoded(
+        private RpcRequest encodeRequest(
                 final MethodBinding binding, final Object[] args, final Instant timeoutAt) {
             RpcMethodDescriptor descriptor = binding.descriptor();
             RpcCallContext context = RpcCallContext.current();
             String correlationId = correlationIdGenerator.nextCorrelationId();
             String replyTopic = context.resolveReplyTopic(options);
             String traceId = context.resolveTraceId(options);
-            RpcRequest request = new RpcRequest(
+            return new RpcRequest(
                     correlationId,
                     replyTopic,
                     descriptor.routeServiceName(),
@@ -332,11 +375,16 @@ public final class RpcClientFactory {
                     descriptor.group(),
                     binding.resolvePartitionKey(args),
                     securityMetadata(),
-                    RpcPayloadCodec.encodeArguments(descriptor, args));
+                    RpcPayloadCodec.encodeArguments(descriptor, args),
+                    context.traceParent());
+        }
+
+        private CompletionStage<RpcResult<Object>> invokeRequest(final RpcMethodDescriptor descriptor, final RpcRequest request) {
             try {
                 if (descriptor.callMode() == RpcCallMode.ONEWAY) {
-                    return transport.oneway(request)
-                            .thenApply(ignored -> successResult(descriptor, null, request));
+                    return transport.oneway(request).handle((ignored, failure) -> failure == null
+                            ? successResult(descriptor, null, request)
+                            : failureResult(descriptor, request, failure));
                 }
                 CompletableFuture<RpcResponse> response = transport.request(request).toCompletableFuture();
                 CompletableFuture<RpcResult<Object>> result = new CompletableFuture<>();

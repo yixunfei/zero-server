@@ -19,7 +19,22 @@ final class KafkaRpcResourceException extends ZeroException {
      * @param safeMessage 固定安全消息；不可为空。
      */
     private KafkaRpcResourceException(final String safeMessage) {
-        super(RpcErrorCode.TRANSPORT_UNAVAILABLE, safeMessage);
+        this(RpcErrorCode.TRANSPORT_UNAVAILABLE, safeMessage);
+    }
+
+    private KafkaRpcResourceException(final RpcErrorCode code, final String safeMessage) {
+        super(code, safeMessage);
+    }
+
+    /**
+     * 只在原生producer发送边界识别Kafka明确的暂时错误；鉴权、关闭、预算和其它异常不推测可恢复。
+     * @param failure 原生发送异常，仅检查类型，不保存第三方异常图或消息。
+     * @return 固定安全消息及可审查错误类别。
+     */
+    static KafkaRpcResourceException sendFailure(final Throwable failure) {
+        RpcErrorCode code = failure instanceof org.apache.kafka.common.errors.RetriableException
+                ? RpcErrorCode.TRANSIENT_TRANSPORT_FAILURE : RpcErrorCode.TRANSPORT_UNAVAILABLE;
+        return new KafkaRpcResourceException(code, "send kafka rpc message failed");
     }
 
     /**

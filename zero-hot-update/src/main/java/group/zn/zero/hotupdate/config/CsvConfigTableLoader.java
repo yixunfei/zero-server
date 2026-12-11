@@ -8,6 +8,7 @@ import java.io.PushbackReader;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.CodingErrorAction;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -31,9 +32,6 @@ import org.apache.commons.csv.DuplicateHeaderMode;
  * @author zn
  */
 final class CsvConfigTableLoader {
-
-    /** 单表输入上限；读取时限流，避免文件增长绕过预检。 */
-    private static final int MAX_CONTENT_BYTES = 16 * 1024 * 1024;
 
     /**
      * RFC 4180 严格表头格式。
@@ -77,10 +75,11 @@ final class CsvConfigTableLoader {
 
     private static <K, V> byte[] readContent(final ConfigTableDefinition<K, V> definition) {
         try (var input = Files.newInputStream(definition.source())) {
-            byte[] content = input.readNBytes(MAX_CONTENT_BYTES + 1);
-            if (content.length > MAX_CONTENT_BYTES) {
+            int limit = definition.readPolicy().maxContentBytes();
+            byte[] content = input.readNBytes(limit + 1);
+            if (content.length > limit) {
                 throw ZeroException.of(ConfigReloadErrorCode.FILE_READ_FAILED,
-                        "config table exceeds 16 MiB input limit", null);
+                        "config table exceeds input limit", null);
             }
             return content;
         } catch (IOException ex) {
@@ -110,6 +109,9 @@ final class CsvConfigTableLoader {
             requireColumns(definition, headerNames);
             LinkedHashMap<K, V> values = new LinkedHashMap<>();
             for (CSVRecord record : parser) {
+                if (record.getRecordNumber() > definition.readPolicy().maxRows()) {
+                    throw ZeroException.of(ConfigReloadErrorCode.CSV_PARSE_FAILED, "config row limit exceeded", null);
+                }
                 decodeRecord(definition, headerNames, record, values);
             }
             return Collections.unmodifiableMap(values);
@@ -124,7 +126,8 @@ final class CsvConfigTableLoader {
 
     private static Reader utf8Reader(final byte[] content) throws IOException {
         PushbackReader reader = new PushbackReader(
-                new InputStreamReader(new ByteArrayInputStream(content), StandardCharsets.UTF_8),
+                new InputStreamReader(new ByteArrayInputStream(content), StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)),
                 1);
         int first = reader.read();
         if (first != -1 && first != '\uFEFF') {
@@ -136,6 +139,14 @@ final class CsvConfigTableLoader {
     private static <K, V> void requireColumns(
             final ConfigTableDefinition<K, V> definition,
             final List<String> headerNames) {
+        ConfigCsvReadPolicy policy = definition.readPolicy();
+        if (headerNames.size() > policy.maxColumns()
+                || (policy.exactHeaders() && headerNames.size() != definition.requiredColumns().size())) {
+            throw ZeroException.of(ConfigReloadErrorCode.CSV_PARSE_FAILED, "config header schema mismatch", null);
+        }
+        for (String header : headerNames) {
+            requireCellBudget(header, policy);
+        }
         for (String column : definition.requiredColumns()) {
             if (!headerNames.contains(column)) {
                 throw ZeroException.of(
@@ -157,6 +168,9 @@ final class CsvConfigTableLoader {
                     "config csv record column count is inconsistent at record " + record.getRecordNumber(),
                     null);
         }
+        for (String cell : record) {
+            requireCellBudget(cell, definition.readPolicy());
+        }
         CsvRow row = toRow(headerNames, record);
         K key = decodeKey(definition, row);
         V value = decodeValue(definition, row);
@@ -165,6 +179,12 @@ final class CsvConfigTableLoader {
                     ConfigReloadErrorCode.DUPLICATE_KEY,
                     "duplicate config key at record " + record.getRecordNumber(),
                     null);
+        }
+    }
+
+    private static void requireCellBudget(final String value, final ConfigCsvReadPolicy policy) {
+        if (value.getBytes(StandardCharsets.UTF_8).length > policy.maxCellBytes()) {
+            throw ZeroException.of(ConfigReloadErrorCode.CSV_PARSE_FAILED, "config cell limit exceeded", null);
         }
     }
 

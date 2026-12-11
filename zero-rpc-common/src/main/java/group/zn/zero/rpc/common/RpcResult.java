@@ -9,6 +9,9 @@ import java.util.Optional;
 /**
  * RPC 标准返回。
  *
+ * <p>共享契约在客户端和服务端使用同一版本。
+ * 调用方需要抛错语义时用 orThrow，需要保留远端错误码和跟踪信息时读取 RpcResult 的字段。</p>
+ *
  * @param <T> 业务结果类型。
  * @author zn
  */
@@ -59,6 +62,9 @@ public final class RpcResult<T> {
      */
     private final String remoteMethod;
 
+    /** 客户端本地尝试记录；默认0表示未记录，不代表业务未执行。 */
+    private final RpcAttemptSummary attempts;
+
     private RpcResult(
             final boolean success,
             final ErrorCode errorCode,
@@ -68,7 +74,8 @@ public final class RpcResult<T> {
             final String traceId,
             final String correlationId,
             final String remoteService,
-            final String remoteMethod) {
+            final String remoteMethod,
+            final RpcAttemptSummary attempts) {
         this.success = success;
         this.errorCode = Objects.requireNonNull(errorCode, "errorCode");
         this.errorMsg = errorMsg == null ? "" : errorMsg;
@@ -78,6 +85,7 @@ public final class RpcResult<T> {
         this.correlationId = correlationId == null ? "" : correlationId;
         this.remoteService = remoteService == null ? "" : remoteService;
         this.remoteMethod = remoteMethod == null ? "" : remoteMethod;
+        this.attempts = Objects.requireNonNull(attempts, "attempts");
     }
 
     /**
@@ -88,7 +96,7 @@ public final class RpcResult<T> {
      * @return 成功 RPC 结果；不可为空；线程安全。
      */
     public static <T> RpcResult<T> success(final T result) {
-        return new RpcResult<>(true, SystemErrorCode.OK, "", result, "", "", "", "", "");
+        return new RpcResult<>(true, SystemErrorCode.OK, "", result, "", "", "", "", "", new RpcAttemptSummary(0, 0));
     }
 
     /**
@@ -102,7 +110,7 @@ public final class RpcResult<T> {
      */
     public static <T> RpcResult<T> failure(final ErrorCode errorCode, final String errorMsg) {
         ErrorCode current = Objects.requireNonNull(errorCode, "errorCode");
-        return new RpcResult<>(false, current, errorMsg, null, "", "", "", "", "");
+        return new RpcResult<>(false, current, errorMsg, null, "", "", "", "", "", new RpcAttemptSummary(0, 0));
     }
 
     /**
@@ -128,7 +136,8 @@ public final class RpcResult<T> {
                 traceId,
                 correlationId,
                 remoteService,
-                remoteMethod);
+                remoteMethod,
+                attempts);
     }
 
     /**
@@ -147,8 +156,22 @@ public final class RpcResult<T> {
                 traceId,
                 correlationId,
                 remoteService,
-                remoteMethod);
+                remoteMethod,
+                attempts);
     }
+
+    /**
+     * 创建保留业务结果和远端上下文的本地尝试摘要副本；不改变响应线格式。
+     * @param summary 有界不可变摘要；不可为空。
+     * @return 不可变结果；线程安全。
+     */
+    public RpcResult<T> withAttempts(final RpcAttemptSummary summary) {
+        return new RpcResult<>(success, errorCode, errorMsg, result, exceptionClass, traceId,
+                correlationId, remoteService, remoteMethod, summary);
+    }
+
+    /** @return 本地尝试摘要；0表示未记录，不能据此推断未执行；线程安全。 */
+    public RpcAttemptSummary attempts() { return attempts; }
 
     /**
      * 返回是否成功。

@@ -1,0 +1,18 @@
+name: prototype_infrastructure
+description: Injectable infrastructure boundaries for prototype-builder.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  crypto: ^3.0.6
+  path: ^1.9.1
+  xml: ^6.5.0
+  prototype_catalog:
+    path: ../prototype-catalog
+  prototype_domain:
+    path: ../prototype-domain
+  prototype_application:
+    path: ../prototype-application
+dev_dependencies:
+  test: ^1.25.0

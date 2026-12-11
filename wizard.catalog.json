@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "zero-server-wizard-v1",
+  "templates": [
+    {"id": "local", "label": "Local RPG", "description": "Local RPG prototype", "status": "PROTOTYPE", "gap": "Production authentication and persistence require application integration"},
+    {"id": "runtime", "label": "Runtime", "description": "Minimal runtime composition", "status": "LIMITED", "gap": "Business flow is application-owned"}
+  ]
+}

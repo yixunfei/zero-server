@@ -269,6 +269,8 @@ public final class ScaffoldComponents {
         add(definitions, "event", "event.EventRuntime", StandardRuntimeCapabilityModel.LOCAL_DEAD_LETTER,
                 StandardRuntimeCapabilityModel.LOCAL_EVENT_BUS);
         add(definitions, "protocol", "protocol.ProtocolRuntime", StandardRuntimeCapabilityModel.LOCAL_PROTOCOL);
+        add(definitions, "protocol-json", "", List.of(), List.of(MavenCoordinate.zero("zero-protocol-json")),
+                Map.of(), "");
         add(definitions, "rpc", "rpc.RpcRuntime", StandardRuntimeCapabilityModel.LOCAL_RPC);
         add(definitions, "data", "data.DataRuntime", StandardRuntimeCapabilityModel.LOCAL_PERSISTENCE,
                 StandardRuntimeCapabilityModel.LOCAL_REPOSITORIES);

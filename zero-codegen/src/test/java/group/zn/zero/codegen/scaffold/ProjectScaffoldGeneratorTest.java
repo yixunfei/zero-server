@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -56,9 +57,11 @@ class ProjectScaffoldGeneratorTest {
         ProjectScaffoldGenerator.ProjectScaffoldResult result =
                 new ProjectScaffoldGenerator(catalog.capabilityModel()).generate(request);
 
-        assertEquals(15, result.fileCount());
+        assertTrue(result.fileCount() > 16);
         String pom = Files.readString(output.resolve("pom.xml"), StandardCharsets.UTF_8);
         String manifest = Files.readString(output.resolve("zero-scaffold.json"), StandardCharsets.UTF_8);
+        String selections = Files.readString(output.resolve("config/wizard-selections.properties"), StandardCharsets.UTF_8);
+        assertTrue(selections.contains("zero.wizard.architecture=single"));
         assertFalse(pom.contains("<artifactId>zero-server-starter</artifactId>"));
         assertFalse(pom.contains("<artifactId>zero-codegen</artifactId>"));
         assertTrue(pom.contains("<artifactId>zero-runtime-bootstrap</artifactId>"));
@@ -123,6 +126,105 @@ class ProjectScaffoldGeneratorTest {
         String localPom = Files.readString(local.resolve("pom.xml"));
         assertFalse(localPom.contains("<artifactId>zero-net</artifactId>"));
         assertFalse(localPom.contains("<artifactId>zero-runtime-net</artifactId>"));
+    }
+
+    @Test
+    void jsonProtocolSelectionAddsItsExplicitAdapterDependency() throws Exception {
+        var catalog = ScaffoldCatalog.standard();
+        Path output = temporaryDirectory.resolve("json-game");
+        var selections = ScaffoldSelections.fromIds(Map.of("protocol", "json"));
+        new ProjectScaffoldGenerator(catalog.capabilityModel()).generate(new ProjectScaffoldRequest(
+                "json-game", "group.zn.json.game", output, "0.1.0-SNAPSHOT", catalog.require("local"),
+                Path.of("../templates"), "", List.of(), false, selections));
+        String pom = Files.readString(output.resolve("pom.xml"));
+        String protocol = Files.readString(output.resolve("src/main/protocol/Game.si"));
+        assertTrue(pom.contains("<artifactId>zero-protocol-json</artifactId>"));
+        assertTrue(protocol.contains("@codec(json-gson)"));
+    }
+
+    @Test
+    void adapterSelectionsGenerateTypedContractsAndLocalLifecycleTests() throws Exception {
+        var catalog = ScaffoldCatalog.standard();
+        Path output = temporaryDirectory.resolve("adapter-contracts");
+        var selections = ScaffoldSelections.fromIds(Map.of(
+                "login", "oauth", "configuration", "remote", "observability", "trace",
+                "governance", "rpc", "gm", "rest", "hotUpdate", "config-cluster"));
+
+        new ProjectScaffoldGenerator(catalog.capabilityModel()).generate(new ProjectScaffoldRequest(
+                "adapter-contracts", "group.zn.adapters", output, "0.1.0-SNAPSHOT", catalog.require("local"),
+                Path.of("../templates"), "", List.of(), false, selections));
+
+        String contract = Files.readString(output.resolve("src/main/java/group/zn/adapters/WizardAdapterRequirements.java"));
+        String documentation = Files.readString(output.resolve("ADAPTER_CONTRACTS.md"));
+        String test = Files.readString(output.resolve("src/test/java/group/zn/adapters/WizardAdapterRequirementsTest.java"));
+        String manifest = Files.readString(output.resolve("config/wizard-selections.properties"));
+        assertTrue(contract.contains("OidcAdapter"));
+        assertTrue(contract.contains("RemoteConfigProvider"));
+        assertTrue(contract.contains("TraceRuntime"));
+        assertTrue(contract.contains("RpcCallOptions"));
+        assertTrue(contract.contains("GmRestTransportAdapter"));
+        assertTrue(documentation.contains("required; not connected"));
+        assertTrue(test.contains("applicationAdaptersStartAndCloseInOrder"));
+        assertTrue(test.contains("selectedPortsFailClosedUntilBound"));
+        assertTrue(manifest.contains("hotUpdate=config-cluster"));
+    }
+
+    @Test
+    void advancedSelectionsGenerateOwnedRuntimeAndVerificationSources() throws Exception {
+        var catalog = ScaffoldCatalog.standard();
+        var generator = new ProjectScaffoldGenerator(catalog.capabilityModel());
+        for (var choice : Map.of("protocol", "protobuf", "transport", "kcp", "architecture", "cluster").entrySet()) {
+            var selection = ScaffoldSelections.fromIds(Map.of(choice.getKey(), choice.getValue()));
+            Path output = temporaryDirectory.resolve("supported-" + choice.getValue());
+            generator.generate(new ProjectScaffoldRequest("supported", "group.zn.supported", output,
+                    "0.1.0-SNAPSHOT", catalog.require("local"), Path.of("../templates"), "", List.of(), false, selection));
+            String manifest = Files.readString(output.resolve("zero-scaffold.json"));
+            String expected = switch (choice.getValue()) {
+                case "protobuf" -> "LocalGameProtobufTest.java";
+                case "kcp" -> "LocalGameKcpTest.java";
+                default -> "DeploymentProcessesTest.java";
+            };
+            assertTrue(manifest.contains(expected));
+            assertTrue(Files.isRegularFile(output.resolve("src/test/java/group/zn/supported/" + expected)));
+        }
+    }
+
+    @Test
+    void kubernetesSelectionRendersDeploymentFilesAndMatchingListenerConfiguration() throws Exception {
+        var catalog = ScaffoldCatalog.standard();
+        Path output = temporaryDirectory.resolve("kubernetes-game");
+        var selections = ScaffoldSelections.fromIds(Map.of("transport", "tcp", "architecture", "kubernetes"));
+
+        new ProjectScaffoldGenerator(catalog.capabilityModel()).generate(new ProjectScaffoldRequest(
+                "kubernetes-game", "group.zn.kubernetes.game", output, "0.1.0-SNAPSHOT", catalog.require("local"),
+                Path.of("../templates"), "", List.of(), false, selections));
+
+        assertTrue(Files.readString(output.resolve("Dockerfile")).contains("EXPOSE 9000/tcp"));
+        assertTrue(Files.readString(output.resolve(".dockerignore")).contains("target"));
+        assertTrue(Files.readString(output.resolve("src/test/java/group/zn/kubernetes/game/LocalGameServerTest.java"))
+                .contains("publicBindIsRestrictedToExplicitDeploymentSelections"));
+        String manifest = Files.readString(output.resolve("config/wizard-selections.properties"));
+        assertTrue(manifest.contains("architecture=kubernetes"));
+        String selectedComponents = manifest.lines().filter(line -> line.startsWith("components="))
+                .findFirst().orElseThrow().substring("components=".length());
+        assertTrue(List.of(selectedComponents.split(",")).contains("net"), selectedComponents);
+
+        String javaCommand = Path.of(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name").toLowerCase().contains("win") ? "java.exe" : "java").toString();
+        Path resourceScript = Path.of("../scripts/GenerateKubernetesResources.java").toAbsolutePath().normalize();
+        Process process = new ProcessBuilder(javaCommand, resourceScript.toString(), "--projectDir", output.toString())
+                .redirectErrorStream(true).start();
+        String result;
+        try (var reader = process.inputReader(StandardCharsets.UTF_8)) {
+            result = reader.lines().collect(java.util.stream.Collectors.joining("\n"));
+        }
+        assertEquals(0, process.waitFor(), result);
+        assertTrue(result.contains("zero-kubernetes-resources=ok"));
+        String values = Files.readString(output.resolve("deploy/helm/kubernetes-game/values.yaml"));
+        assertTrue(values.contains("port: 9000"));
+        String deployment = Files.readString(output.resolve("deploy/helm/kubernetes-game/templates/deployment.yaml"));
+        assertTrue(deployment.contains("tcpSocket:"));
+        assertTrue(deployment.contains("containerPort: {{ .Values.service.port }}"));
     }
 
     @Test

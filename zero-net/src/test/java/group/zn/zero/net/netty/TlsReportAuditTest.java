@@ -21,7 +21,9 @@ class TlsReportAuditTest {
                     ProductionNetworkConfig.defaults("test").withTlsRequired(true),
                     (current, frame) -> NetworkAdmissionDecision.allow(), Runnable::run);
             NettyProductionLifecycleSession session = new NettyProductionLifecycleSession(
-                    channel.pipeline().firstContext(), connection, lifecycle, frame -> { }, () -> { },
+                    channel.pipeline().firstContext(), connection, lifecycle,
+                    new NettyInboundRequests(group.zn.zero.net.ServerOptions.tcp("localhost", 0)),
+                    (frame, request) -> { }, () -> { },
                     failure -> { throw new AssertionError(failure); });
             try {
                 session.start();

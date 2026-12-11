@@ -13,6 +13,9 @@ import group.zn.zero.core.error.ZeroException;
 /**
  * 业务逻辑示例会话管理器。
  *
+ * <p>同一连接对象重复 open 会复用会话；复用同一 ID 的另一个活跃连接会被拒绝。
+ * 将关闭和异常回调接给管理器，使迟到的回调无法移除新连接。</p>
+ *
  * @author zn
  */
 public final class LogicSessionManager implements ConnectionListener {
@@ -57,7 +60,7 @@ public final class LogicSessionManager implements ConnectionListener {
      * 关闭业务会话。
      *
      * @param connection 传输层连接；不可为空。
-     * @return 被关闭的会话；不可为空；可能为空；线程安全。
+     * @return 已关闭的会话；未登记此连接或连接实例不匹配时返回 Optional.empty()。
      */
     public synchronized Optional<LogicSession> close(final IConnection connection) {
         Objects.requireNonNull(connection, "connection");
@@ -80,7 +83,7 @@ public final class LogicSessionManager implements ConnectionListener {
      * 按连接标识查找会话。
      *
      * @param connectionId 连接标识；不可为空。
-     * @return 业务会话；不可为空；可能为空；线程安全。
+     * @return 当前会话；该连接标识未登记时返回 Optional.empty()。
      */
     public synchronized Optional<LogicSession> findByConnectionId(final String connectionId) {
         Objects.requireNonNull(connectionId, "connectionId");

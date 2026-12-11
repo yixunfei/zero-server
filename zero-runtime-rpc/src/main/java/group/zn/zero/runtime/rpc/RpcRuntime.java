@@ -14,7 +14,12 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Explicit rpc bindings and lazy local providers. */
+/**
+ * Explicit rpc bindings and lazy local providers.
+ *
+ * <p>本地 RPC 的 transport 和 handler registry 绑定到同一实例。
+ * 先注册服务处理器，再用该运行时的 transport 创建客户端，避免路由到空注册表。</p>
+ */
 public final class RpcRuntime {
     public static final ComponentKey<RpcTransport> RPC_TRANSPORT = ComponentKey.single(
             StandardRuntimeCapabilityModel.RPC_TRANSPORT, RpcTransport.class);

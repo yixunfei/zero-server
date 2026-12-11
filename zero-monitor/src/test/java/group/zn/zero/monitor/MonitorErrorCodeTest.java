@@ -19,6 +19,11 @@ class MonitorErrorCodeTest {
     @Test
     void errorCodesShouldMatchFrozenContract() {
         List<ExpectedCode> expected = List.of(
+                new ExpectedCode(MonitorErrorCode.CONFIG_INVALID, "ZERO-MONITOR-CONFIG-INVALID", "monitor configuration is invalid"),
+                new ExpectedCode(MonitorErrorCode.START_FAILED, "ZERO-MONITOR-START-FAILED", "monitor start failed"),
+                new ExpectedCode(MonitorErrorCode.SCHEDULING_FAILED, "ZERO-MONITOR-SCHEDULING-FAILED", "monitor scheduling failed"),
+                new ExpectedCode(MonitorErrorCode.EXPORT_FAILED, "ZERO-MONITOR-EXPORT-FAILED", "monitor export failed"),
+                new ExpectedCode(MonitorErrorCode.CLOSE_FAILED, "ZERO-MONITOR-CLOSE-FAILED", "monitor close failed"),
                 new ExpectedCode(
                         MonitorErrorCode.ALERT_DELIVERY_FAILED,
                         "ZERO-MONITOR-ALERT-DELIVERY-FAILED",

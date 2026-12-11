@@ -20,7 +20,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-/** Lightweight production composition with explicit integration modules and no driver dependencies. */
+/**
+ * Lightweight production composition with explicit integration modules and no driver dependencies.
+ *
+ * <p>在 ProductionAssembly 上显式 install 所需集成，先 diagnosis 或 diagnose 检查选择和配置，再 build。
+ * 部署可达性仍须通过启动健康检查验证。</p>
+ */
 public final class ProductionAssembly {
     private final ZeroConfig config;
     /** 显式执行器；为空时在 build 中延迟创建受管 IO。 */

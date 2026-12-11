@@ -7,98 +7,116 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
- * Minimal embedded Prometheus HTTP endpoint.
- *
- * <p>请求交给调用方管理的异步执行器；本类不创建线程池。非回环绑定必须配置 Bearer token，
- * token 同时保护 metrics 与 health。TLS 由部署入口提供。</p>
+ * Prometheus 只读端点；请求由调用方受管异步 executor 执行，本类不建池。
+ * <p>registry 入口支持原有地址策略；snapshot 入口只允许127.0.0.1并强制Bearer。
+ * 不提供TLS；health只表示端点响应，ready读取无IO内存探针。 @author zn
  */
 public final class PrometheusHttpEndpoint implements AutoCloseable {
-    /** Prometheus scrape path. */
+    /** 指标路径。 */
     public static final String METRICS_PATH = "/metrics";
-    /** Liveness path. */
+    /** 端点存活路径。 */
     public static final String HEALTH_PATH = "/health";
-    /** 业务就绪路径；未提供探针时固定不就绪。 */
+    /** 受控就绪路径。 */
     public static final String READY_PATH = "/ready";
-    /** 非阻塞状态快照探针，必须线程安全，禁止在探针内连接中间件。 */
+    /** Prometheus文本类型。 */
+    private static final String METRICS_TYPE = "text/plain; version=0.0.4; charset=utf-8";
+    /** 普通安全文本类型。 */
+    private static final String TEXT_TYPE = "text/plain; charset=utf-8";
+    /** 不含IO的线程安全就绪源。 */
     private final BooleanSupplier readiness;
-    private static final String PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8";
-    private static final String HEALTH_CONTENT_TYPE = "text/plain; charset=utf-8";
-
+    /** 仅内存快照格式化；不允许探针或外部IO。 */
+    private final Supplier<String> metrics;
+    /** 显式监听地址。 */
     private final InetSocketAddress bindAddress;
-    private final MetricRegistry registry;
-    private final PrometheusExporter exporter;
-    /** 可选 token 的字节快照，不用于诊断输出。 */
+    /** token字节快照，不进入诊断信息。 */
     private final byte[] bearerToken;
-    private HttpServer server;
-    /** 外部管理的非内联执行器，生命周期由装配方负责。 */
+    /** 外部管理的非内联执行器，本类不关闭。 */
     private final Executor executor;
+    /** 由同步生命周期方法保护的HTTP实例。 */
+    private HttpServer server;
 
     /**
-     * Creates an endpoint with an explicit bind address and registry.
-     *
-     * @param bindAddress address and port to bind; port 0 is allowed for tests.
-     * @param registry registry to scrape; not null.
-     * @param executor externally managed asynchronous executor; must not run tasks inline.
+     * 创建registry入口；构造无资源启动，线程安全。
+     * @param bindAddress 地址，非回环须用带token的重载。 @param registry 指标表。
+     * @param executor 受管异步执行器，禁止内联。 @throws IllegalArgumentException 非回环无token。
      */
-    public PrometheusHttpEndpoint(
-            final InetSocketAddress bindAddress, final MetricRegistry registry, final Executor executor) {
+    public PrometheusHttpEndpoint(final InetSocketAddress bindAddress, final MetricRegistry registry,
+            final Executor executor) {
         this(bindAddress, registry, executor, null);
     }
 
     /**
-     * 创建带鉴权的端点；构造不启动资源，start/stop 线程安全。
-     * @param bindAddress 监听地址；非回环必须配置 token。
-     * @param registry 指标表；不可为空。
-     * @param executor 外部管理的异步执行器；不得内联运行，端点不负责关闭。
-     * @param bearerToken token；仅回环监听可以为空。
-     * @throws IllegalArgumentException token 为空白或非回环缺少 token 时抛出。
+     * 创建原registry入口；构造不绑定且不改输入，线程安全。
+     * @param bindAddress 地址。 @param registry 指标表。 @param executor 受管异步执行器。
+     * @param bearerToken 回环可为空；非空不得空白。 @throws IllegalArgumentException 不安全地址/token。
      */
-    public PrometheusHttpEndpoint(
-            final InetSocketAddress bindAddress,
-            final MetricRegistry registry,
-            final Executor executor,
-            final String bearerToken) {
+    public PrometheusHttpEndpoint(final InetSocketAddress bindAddress, final MetricRegistry registry,
+            final Executor executor, final String bearerToken) {
         this(bindAddress, registry, executor, bearerToken, () -> false);
     }
 
     /**
-     * 创建带业务就绪探针的端点；/health 仅表明端点存活，/ready 表明调用方允许接流量。
-     * @param bindAddress 监听地址。 @param registry 指标表。 @param executor 受管异步执行器。
-     * @param bearerToken 非回环必须提供。 @param readiness 非阻塞线程安全探针，停服排空时应返回 false。
-     * @throws NullPointerException 必需依赖为空。 @throws IllegalArgumentException 无效 token 或不安全绑定。
+     * 创建带ready的registry入口；ready必须无IO且线程安全，构造不启动资源。
+     * @param bindAddress 地址。 @param registry 指标表。 @param executor 异步受管执行器。
+     * @param bearerToken 回环可为空。 @param readiness 就绪源，异常转503。
+     * @throws NullPointerException 必需参数为空。 @throws IllegalArgumentException 不安全地址/token。
      */
     public PrometheusHttpEndpoint(final InetSocketAddress bindAddress, final MetricRegistry registry,
             final Executor executor, final String bearerToken, final BooleanSupplier readiness) {
-        this.readiness = Objects.requireNonNull(readiness, "readiness");
+        this(bindAddress, registrySource(registry), executor, bearerToken, readiness);
+    }
+
+    private PrometheusHttpEndpoint(final InetSocketAddress bindAddress, final Supplier<String> metrics,
+            final Executor executor, final String bearerToken, final BooleanSupplier readiness) {
         this.bindAddress = Objects.requireNonNull(bindAddress, "bindAddress");
-        this.registry = Objects.requireNonNull(registry, "registry");
-        this.exporter = new PrometheusExporter();
+        this.metrics = Objects.requireNonNull(metrics, "metrics");
+        this.readiness = Objects.requireNonNull(readiness, "readiness");
         this.executor = Objects.requireNonNull(executor, "executor");
-        if (bearerToken != null && bearerToken.isBlank()) {
-            throw new IllegalArgumentException("bearerToken must not be blank");
-        }
-        if (bearerToken == null && !isLoopback(bindAddress)) {
-            throw new IllegalArgumentException("bearerToken is required for non-loopback bind");
+        boolean loopback = bindAddress.getAddress() != null && bindAddress.getAddress().isLoopbackAddress();
+        if ((bearerToken == null && !loopback) || (bearerToken != null && bearerToken.isBlank())) {
+            throw new IllegalArgumentException("invalid monitor endpoint credentials");
         }
         this.bearerToken = bearerToken == null ? null : bearerToken.getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Starts the endpoint, binding before returning. Repeated starts are idempotent. */
-    public synchronized void start() throws IOException {
-        if (server != null) {
-            return;
+    /**
+     * 创建固定回环快照入口；构造不绑定、不建线程，supplier只读内存且线程安全。
+     * @param port 0–65535，0为系统分配。 @param metrics 有界快照文本源。
+     * @param executor 外部受管异步执行器。 @param bearerToken 32–128个URL安全字符。
+     * @param readiness 无IO就绪源。 @return 新端点，未启动。
+     * @throws group.zn.zero.core.error.ZeroException 参数非法；不携带秘密值。
+     */
+    public static PrometheusHttpEndpoint snapshot(final int port, final Supplier<String> metrics,
+            final Executor executor, final String bearerToken, final BooleanSupplier readiness) {
+        if (port < 0 || port > 65535 || bearerToken == null || !bearerToken.matches("[A-Za-z0-9_-]{32,128}")) {
+            throw MetricContract.failure(MonitorErrorCode.CONFIG_INVALID, "invalid monitor endpoint configuration", null);
         }
+        return new PrometheusHttpEndpoint(new InetSocketAddress("127.0.0.1", port),
+                metrics, executor, bearerToken, readiness);
+    }
+
+    private static Supplier<String> registrySource(final MetricRegistry registry) {
+        Objects.requireNonNull(registry, "registry");
+        return () -> new PrometheusExporter().export(registry);
+    }
+
+    /**
+     * 同步绑定并启动；重复启动幂等，线程安全；改变监听资源。
+     * @throws IOException 端口占用或绑定失败。 @throws RuntimeException executor/HTTP启动失败。
+     */
+    public synchronized void start() throws IOException {
+        if (server != null) { return; }
         HttpServer created = HttpServer.create(bindAddress, 0);
-        created.createContext(METRICS_PATH, this::handleMetrics);
-        created.createContext(HEALTH_PATH, this::handleHealth);
-        created.createContext(READY_PATH, this::handleReady);
-        created.setExecutor(executor);
         try {
+            created.createContext("/", this::handle);
+            created.setExecutor(executor);
             created.start();
             server = created;
         } catch (RuntimeException | Error failure) {
@@ -107,126 +125,95 @@ public final class PrometheusHttpEndpoint implements AutoCloseable {
         }
     }
 
-    /** Stops the endpoint immediately. Repeated stops are idempotent. */
+    /** 立即停止端点；幂等且线程安全，不关闭注入executor，保留调用方已有中断。 */
     public synchronized void stop() {
         HttpServer current = server;
         server = null;
-        if (current != null) {
-            current.stop(0);
-        }
-    }
-
-    /** Returns whether the endpoint is currently started. */
-    public synchronized boolean isRunning() {
-        return server != null;
-    }
-
-    /** Returns the configured bind address (port 0 is not replaced by the effective port). */
-    public InetSocketAddress bindAddress() {
-        return bindAddress;
-    }
-
-    /** Returns the effective bound address after start, or the configured address before start. */
-    public synchronized InetSocketAddress address() {
-        return server == null ? bindAddress : server.getAddress();
-    }
-
-    @Override
-    public void close() {
-        stop();
-    }
-
-    private void handleMetrics(final HttpExchange exchange) throws IOException {
-        if (!authorized(exchange)) {
-            return;
-        }
-        if (!METRICS_PATH.equals(exchange.getRequestURI().getPath())) {
-            send(exchange, 404, "not found\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-            send(exchange, 405, "method not allowed\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        String body;
-        try { body = exporter.export(registry); }
-        catch (RuntimeException failure) {
-            send(exchange, 500, MonitorErrorCode.METRIC_SAMPLE_INVALID.code() + "\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        send(exchange, 200, body, PROMETHEUS_CONTENT_TYPE);
-    }
-
-    private void handleHealth(final HttpExchange exchange) throws IOException {
-        if (!authorized(exchange)) {
-            return;
-        }
-        if (!HEALTH_PATH.equals(exchange.getRequestURI().getPath())) {
-            send(exchange, 404, "not found\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-            send(exchange, 405, "method not allowed\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        send(exchange, 200, "ok\n", HEALTH_CONTENT_TYPE);
-    }
-
-    private void handleReady(final HttpExchange exchange) throws IOException {
-        if (!authorized(exchange)) return;
-        if (!READY_PATH.equals(exchange.getRequestURI().getPath())) {
-            send(exchange, 404, "not found\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
-        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
-            send(exchange, 405, "method not allowed\n", HEALTH_CONTENT_TYPE);
-            return;
-        }
+        boolean interrupted = Thread.currentThread().isInterrupted();
         try {
-            boolean ready = readiness.getAsBoolean();
-            send(exchange, ready ? 200 : 503, ready ? "ready\n" : "not ready\n", HEALTH_CONTENT_TYPE);
-        } catch (RuntimeException failure) {
-            // 不泄露探针的自由异常文本，明确失败关闭；稳定错误码便于排障。
-            send(exchange, 503, MonitorErrorCode.SYSTEM_PROBE_FAILED.code() + "\n", HEALTH_CONTENT_TYPE);
+            if (current != null) { current.stop(0); }
+        } finally {
+            // JDK HttpServer.stop 可能清除中断；后续受管资源仍需看到调用方取消意图。
+            if (interrupted) { Thread.currentThread().interrupt(); }
         }
     }
 
-    private void send(
-            final HttpExchange exchange,
-            final int status,
-            final String body,
+    /** 返回是否已启动；线程安全，无状态修改。 */
+    public synchronized boolean isRunning() { return server != null; }
+
+    /** 返回配置地址，port=0不替换；不可变且线程安全，无状态修改。 */
+    public InetSocketAddress bindAddress() { return bindAddress; }
+
+    /** 返回实际地址，未启动时为配置地址；线程安全，无状态修改。 */
+    public synchronized InetSocketAddress address() { return server == null ? bindAddress : server.getAddress(); }
+
+    /** 等同stop，线程安全且幂等。 */
+    @Override
+    public void close() { stop(); }
+
+    private void handle(final HttpExchange exchange) throws IOException {
+        try {
+            if (!authorized(exchange)) { return; }
+            String path = exchange.getRequestURI().getRawPath();
+            if (!List.of(METRICS_PATH, HEALTH_PATH, READY_PATH).contains(path)) {
+                send(exchange, 404, "not found\n", TEXT_TYPE);
+            } else if (!"GET".equals(exchange.getRequestMethod())) {
+                send(exchange, 405, "method not allowed\n", TEXT_TYPE);
+            } else if (exchange.getRequestURI().getRawQuery() != null) {
+                send(exchange, 400, "query not allowed\n", TEXT_TYPE);
+            } else {
+                respond(exchange, path);
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private void respond(final HttpExchange exchange, final String path) throws IOException {
+        String body;
+        int status = 200;
+        String type = TEXT_TYPE;
+        try {
+            if (METRICS_PATH.equals(path)) {
+                body = metrics.get();
+                type = METRICS_TYPE;
+                if (body == null || body.getBytes(StandardCharsets.UTF_8).length > 65536) {
+                    throw new IllegalStateException("monitor response budget exceeded");
+                }
+            } else if (READY_PATH.equals(path)) {
+                boolean ready = readiness.getAsBoolean();
+                status = ready ? 200 : 503;
+                body = ready ? "ready\n" : "not ready\n";
+            } else {
+                body = "ok\n";
+            }
+        } catch (RuntimeException failure) {
+            status = READY_PATH.equals(path) ? 503 : 500;
+            body = (READY_PATH.equals(path) ? MonitorErrorCode.SYSTEM_PROBE_FAILED.code()
+                    : MonitorErrorCode.EXPORT_FAILED.code()) + "\n";
+        }
+        send(exchange, status, body, type);
+    }
+
+    private boolean authorized(final HttpExchange exchange) throws IOException {
+        if (bearerToken == null) { return true; }
+        List<String> headers = exchange.getRequestHeaders().get("Authorization");
+        String value = headers != null && headers.size() == 1 ? headers.getFirst() : null;
+        boolean valid = value != null && value.startsWith("Bearer ") && value.indexOf(',') < 0
+                && value.length() == bearerToken.length + 7
+                && MessageDigest.isEqual(bearerToken, value.substring(7).getBytes(StandardCharsets.UTF_8));
+        if (valid) { return true; }
+        exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
+        send(exchange, 401, "unauthorized\n", TEXT_TYPE);
+        return false;
+    }
+
+    private void send(final HttpExchange exchange, final int status, final String body,
             final String contentType) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", contentType);
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(status, bytes.length);
-        try (OutputStream output = exchange.getResponseBody()) {
-            output.write(bytes);
-        }
-    }
-
-    private boolean authorized(final HttpExchange exchange) throws IOException {
-        if (bearerToken == null) {
-            return true;
-        }
-        String authorization = exchange.getRequestHeaders().getFirst("Authorization");
-        String prefix = "Bearer ";
-        if (authorization == null || !authorization.startsWith(prefix)) {
-            exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
-            send(exchange, 401, "unauthorized\n", HEALTH_CONTENT_TYPE);
-            return false;
-        }
-        byte[] supplied = authorization.substring(prefix.length()).getBytes(StandardCharsets.UTF_8);
-        if (!MessageDigest.isEqual(bearerToken, supplied)) {
-            exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer");
-            send(exchange, 401, "unauthorized\n", HEALTH_CONTENT_TYPE);
-            return false;
-        }
-        return true;
-    }
-
-    private boolean isLoopback(final InetSocketAddress address) {
-        java.net.InetAddress resolved = address.getAddress();
-        return resolved != null && resolved.isLoopbackAddress();
+        try (OutputStream output = exchange.getResponseBody()) { output.write(bytes); }
     }
 }

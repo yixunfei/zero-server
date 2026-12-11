@@ -83,11 +83,11 @@ public record ServiceInstance(
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("port must be between 0 and 65535");
         }
-        if (weight < 0.0D) {
-            throw new IllegalArgumentException("weight must be greater than or equal to 0");
+        if (!Double.isFinite(weight) || weight < 0.0D) {
+            throw new IllegalArgumentException("weight must be finite and greater than or equal to 0");
         }
-        if (loadFactor < 0.0D) {
-            throw new IllegalArgumentException("loadFactor must be greater than or equal to 0");
+        if (!Double.isFinite(loadFactor) || loadFactor < 0.0D) {
+            throw new IllegalArgumentException("loadFactor must be finite and greater than or equal to 0");
         }
         metadata = Map.copyOf(Objects.requireNonNull(metadata, "metadata"));
     }

@@ -43,12 +43,13 @@ public final class ProjectScaffoldGenerator {
      */
     public ProjectScaffoldResult generate(final ProjectScaffoldRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
+        validateSelections(request);
         Path staged = Files.createTempDirectory("zero-scaffold-stage-");
         Throwable failure = null;
         try {
             ProjectScaffoldRequest rendering = new ProjectScaffoldRequest(request.projectName(), request.packageName(),
                     staged, request.zeroVersion(), request.template(), request.templateRoot(),
-                    request.selectedFromKeywords(), request.components(), false);
+                    request.selectedFromKeywords(), request.components(), false, request.selections());
             ProjectScaffoldResult result = renderProject(rendering);
             new ScaffoldCreationTransaction().commit(staged, request);
             return new ProjectScaffoldResult(request.outputDirectory(), result.templateId(), result.projectName(), result.fileCount());
@@ -73,6 +74,7 @@ public final class ProjectScaffoldGenerator {
 
     /** 仅供升级服务在独占 scratch 中渲染，不创建事务元数据。 */
     ProjectScaffoldResult renderProject(final ProjectScaffoldRequest current) throws IOException {
+        validateSelections(current);
         Path target = current.outputDirectory();
         Path sourceRoot = current.templateRoot().resolve(current.template().directory()).normalize();
         if (!sourceRoot.startsWith(current.templateRoot()) || !Files.isDirectory(sourceRoot)) {
@@ -83,10 +85,10 @@ public final class ProjectScaffoldGenerator {
         String serverClass = applicationClass + "Server";
         String clientClass = applicationClass + "TcpClient";
         String packagePath = current.packageName().replace('.', '/');
-        var selection = components.resolve(current.template().capabilityIds(), current.components());
+        var selection = components.resolve(current.template().capabilityIds(), resolvedComponents(current));
         Map<String, String> values = placeholders(current, applicationClass, testClass, serverClass, clientClass, packagePath, selection);
-        List<FileMapping> mappings = mappings(current.template(), applicationClass, testClass, serverClass, clientClass,
-                packagePath, sourceRoot, selection);
+        List<FileMapping> mappings = mappings(current.template(), current.selections(), applicationClass, testClass,
+                serverClass, clientClass, packagePath, sourceRoot, selection);
         Files.createDirectories(target);
         for (FileMapping mapping : mappings) {
             if (mapping.output().equals("zero-scaffold.json")) {
@@ -96,13 +98,32 @@ public final class ProjectScaffoldGenerator {
         }
         var assembly = new ScaffoldAssemblyRenderer();
         String assemblyOutput = "src/main/java/" + packagePath + "/RuntimeAssembly.java";
+        String adapterRequirementsOutput = "src/main/java/" + packagePath + "/WizardAdapterRequirements.java";
+        String adapterRequirementsTestOutput = "src/test/java/" + packagePath + "/WizardAdapterRequirementsTest.java";
         String configOutput = "config/application.properties.example";
+        String selectionOutput = "config/wizard-selections.properties";
+        String adapterContractsOutput = "ADAPTER_CONTRACTS.md";
         String assemblyContent = assembly.render(current, selection);
         String configContent = assembly.configExample(current, selection);
         write(target, assemblyOutput, assemblyContent);
+        write(target, adapterRequirementsOutput,
+                ScaffoldAdapterContracts.javaSource(current.packageName(), current.selections()));
+        write(target, adapterRequirementsTestOutput,
+                ScaffoldAdapterContracts.testSource(current.packageName(), current.selections()));
         write(target, configOutput, configContent);
-        writeOwnershipManifest(target, mappings, assemblyOutput, configOutput, current, values);
-        return new ProjectScaffoldResult(target, current.template().id(), current.projectName(), mappings.size() + 2);
+        write(target, selectionOutput, ScaffoldConfiguration.selectionExample(current,
+                selection.components(), current.template().id().equals("local") && selection.components().contains("net")
+                        ? current.packageName() + "." + serverClass : ""));
+        write(target, adapterContractsOutput, ScaffoldAdapterContracts.documentation(current.selections()));
+        writeOwnershipManifest(target, mappings, assemblyOutput, adapterRequirementsOutput,
+                adapterRequirementsTestOutput, configOutput, selectionOutput, adapterContractsOutput, current, values);
+        return new ProjectScaffoldResult(target, current.template().id(), current.projectName(), mappings.size() + 6);
+    }
+
+    private List<String> resolvedComponents(final ProjectScaffoldRequest request) {
+        List<String> selected = new ArrayList<>(request.components());
+        selected.addAll(request.selections().runtimeComponents());
+        return selected.stream().distinct().sorted().toList();
     }
 
     private Map<String, String> placeholders(
@@ -129,10 +150,20 @@ public final class ProjectScaffoldGenerator {
         values.put("__PROTOCOL_FILE__", template.protocolOutput());
         values.put("__SUMMARY_PREFIX__", template.summaryPrefix());
         values.put("__PRODUCTION_GAP__", template.productionGap());
+        values.put("__PROTOCOL_CODEC_ANNOTATION__",
+                request.selections().protocol() == ScaffoldSelections.ApplicationProtocol.JSON
+                        ? "@codec(json-gson)\n" : "");
         addJsonPlaceholders(values, request);
+        ScaffoldKcpSupport.placeholders(values, request.selections());
         List<ScaffoldDependency> dependencies = new ArrayList<>(template.directDependencies());
         for (MavenCoordinate coordinate : selection.artifacts()) {
             dependencies.add(new ScaffoldDependency(coordinate, ""));
+        }
+        if (request.selections().protocol() == ScaffoldSelections.ApplicationProtocol.JSON) {
+            dependencies.add(new ScaffoldDependency(MavenCoordinate.zero("zero-protocol-json"), ""));
+        }
+        for (String artifact : request.selections().adapterArtifacts()) {
+            dependencies.add(new ScaffoldDependency(MavenCoordinate.zero(artifact), ""));
         }
         // 只有 local TCP 示例入口使用聚合 Starter，runtime 网络组件保持独立依赖闭包。
         if (template.id().equals("local") && selection.components().contains("net")) {
@@ -149,10 +180,25 @@ public final class ProjectScaffoldGenerator {
         values.put("__RUNTIME_PROFILE__", selection.external() ? "external-test" : "local");
         values.put("__EXTERNAL_COMPONENTS__", Boolean.toString(components.requiresExternalServices(selection)));
         values.put("__DEFAULT_START__", Boolean.toString(!selection.external()));
+        values.put("__WIZARD_TRANSPORT__", request.selections().transport().id());
+        values.put("__WIZARD_LOGIN__", request.selections().login().id());
+        values.put("__ALLOW_EXTERNAL_BIND__", Boolean.toString(
+                request.selections().architecture() == ScaffoldSelections.Architecture.KUBERNETES));
+        values.put("__DEFAULT_HOST__", request.selections().architecture() == ScaffoldSelections.Architecture.KUBERNETES
+                ? "0.0.0.0" : "127.0.0.1");
+        values.put("__OPENS_NETWORK_PORTS__", Boolean.toString(template.id().equals("local")
+                && selection.components().contains("net")));
+        ScaffoldProtocolSupport.placeholders(values, request);
         values.put("__CONFIG_DEFAULTS__", ScaffoldConfiguration.defaults(selection));
         values.put("__DIAGNOSIS_STATUS__", "report.missingConfigKeys().isEmpty() ? \"ok\" : \"incomplete\"");
         values.put("__DIAGNOSIS_KEYS__", "report.missingConfigKeys()");
         values.put("__CATALOG_ID_JSON__", jsonString(components.catalogId()));
+        request.selections().ids().forEach((key, value) ->
+                values.put("__WIZARD_" + key.toUpperCase(Locale.ROOT) + "_JSON__", jsonString(value)));
+        values.put("__WIZARD_ARCHITECTURE_ID__", request.selections().architecture().id());
+        boolean cluster = request.selections().architecture() == ScaffoldSelections.Architecture.CLUSTER;
+        values.put("__DEPLOYMENT_ROLES__", cluster ? "center,logic-1,logic-2" : "center,logic-1");
+        values.put("__DEPLOYMENT_EXTRA_ROLE__", cluster ? "role.logic-2.type=LOGIC" : "");
         return values;
     }
 
@@ -195,6 +241,7 @@ public final class ProjectScaffoldGenerator {
 
     private List<FileMapping> mappings(
             final ScaffoldTemplate template,
+            final ScaffoldSelections selections,
             final String applicationClass,
             final String testClass,
             final String serverClass,
@@ -214,18 +261,45 @@ public final class ProjectScaffoldGenerator {
                 new FileMapping("NEXT_STEPS.md.tpl", "NEXT_STEPS.md"),
                 new FileMapping("zero-scaffold.json.tpl", "zero-scaffold.json")));
         if ("local".equals(template.id())) {
+            if (selections.protocol() == ScaffoldSelections.ApplicationProtocol.PROTOBUF) {
+                result.add(new FileMapping("game.proto.tpl", "src/main/proto/game.proto"));
+                result.add(new FileMapping("LocalGameProtobufAdapter.java.tpl",
+                        "src/main/java/" + packagePath + "/LocalGameProtobufAdapter.java"));
+                result.add(new FileMapping("LocalGameProtobufTest.java.tpl",
+                        "src/test/java/" + packagePath + "/LocalGameProtobufTest.java"));
+            }
             addIfPresent(result, sourceRoot, "LocalGameBO.java.tpl", "src/main/java/" + packagePath + "/LocalGameBO.java");
             addIfPresent(result, sourceRoot, "LocalGameObservation.java.tpl", "src/main/java/" + packagePath + "/LocalGameObservation.java");
             addIfPresent(result, sourceRoot, "LocalGameFixture.java.tpl", "src/main/java/" + packagePath + "/LocalGameFixture.java");
             addIfPresent(result, sourceRoot, "LocalGameFlow.java.tpl", "src/main/java/" + packagePath + "/LocalGameFlow.java");
+            if (selections.protocol() == ScaffoldSelections.ApplicationProtocol.JSON) {
+                addIfPresent(result, sourceRoot, "LocalGameJsonAdapter.java.tpl",
+                        "src/main/java/" + packagePath + "/LocalGameJsonAdapter.java");
+            }
             addIfPresent(result, sourceRoot, "LocalGameAsyncTest.java.tpl", "src/test/java/" + packagePath + "/LocalGameAsyncTest.java");
-            if (selection.components().contains("net")) {
-                addIfPresent(result, sourceRoot, "LocalGameServerTest.java.tpl",
-                        "src/test/java/" + packagePath + "/LocalGameServerTest.java");
+            boolean networkSource = selection.components().contains("net")
+                    && requestTransportSupportsServer(selection, template);
+            if (networkSource) {
+                if (selections.transport() == ScaffoldSelections.Transport.KCP) {
+                    result.add(new FileMapping("LocalGameKcpTest.java.tpl",
+                            "src/test/java/" + packagePath + "/LocalGameKcpTest.java"));
+                    result.add(new FileMapping("LocalKcpTestControl.java.tpl",
+                            "src/test/java/" + packagePath + "/LocalKcpTestControl.java"));
+                }
+                addIfPresent(result, sourceRoot, "LocalGameNetworkLifecycleTest.java.tpl",
+                        "src/test/java/" + packagePath + "/LocalGameNetworkLifecycleTest.java");
+                if (requestUsesTcpSmoke(selections, selection)) {
+                    addIfPresent(result, sourceRoot, "LocalGameServerTest.java.tpl",
+                            "src/test/java/" + packagePath + "/LocalGameServerTest.java");
+                }
                 addIfPresent(result, sourceRoot, "LocalGameLifecycle.java.tpl",
                         "src/main/java/" + packagePath + "/LocalGameLifecycle.java");
                 addIfPresent(result, sourceRoot, "LocalGameServer.java.tpl",
                         "src/main/java/" + packagePath + '/' + serverClass + ".java");
+                // The server entrypoint has a reusable TCP smoke helper reference in its source,
+                // therefore it must be present for every network transport.  The helper is used
+                // only by the TCP/none smoke path; WebSocket keeps the same business endpoint
+                // but its application-owned client is intentionally not exercised here.
                 addIfPresent(result, sourceRoot, "LocalGameTcpClient.java.tpl",
                         "src/main/java/" + packagePath + '/' + clientClass + ".java");
             }
@@ -234,8 +308,60 @@ public final class ProjectScaffoldGenerator {
             result.add(new FileMapping(template.protocolTemplate(), template.protocolOutput()));
             result.add(new FileMapping("protoId.txt.tpl", "src/main/protocol/protoId.txt"));
         }
+        if (selections.architecture() == ScaffoldSelections.Architecture.KUBERNETES) {
+            result.add(new FileMapping("Dockerfile.k8s.tpl", "Dockerfile"));
+            result.add(new FileMapping("dockerignore.k8s.tpl", ".dockerignore"));
+        }
         ScaffoldWrapper.FILES.forEach(path -> result.add(new FileMapping("<wrapper>/" + path, path)));
+        addDeploymentMappings(result, selections, packagePath);
         return List.copyOf(result);
+    }
+
+    private static void addDeploymentMappings(final List<FileMapping> mappings,
+            final ScaffoldSelections selections, final String packagePath) {
+        if (selections.architecture() != ScaffoldSelections.Architecture.CENTER_LOGIC
+                && selections.architecture() != ScaffoldSelections.Architecture.CLUSTER) return;
+        for (String name : List.of("DeploymentTopology", "DeploymentAdapter", "DeploymentRoleMain", "DeploymentRegistry")) {
+            mappings.add(new FileMapping("<deployment>/" + name + ".java.tpl", "src/main/java/" + packagePath + "/" + name + ".java"));
+        }
+        for (String name : List.of("LocalProcessAdapter", "DeploymentProcessesTest")) {
+            mappings.add(new FileMapping("<deployment>/" + name + ".java.tpl", "src/test/java/" + packagePath + "/" + name + ".java"));
+        }
+        mappings.add(new FileMapping("<deployment>/topology.properties.tpl", "config/topology.properties"));
+        mappings.add(new FileMapping("<deployment>/ROLE_DEPLOYMENT.md.tpl", "ROLE_DEPLOYMENT.md"));
+    }
+
+    private void validateSelections(final ProjectScaffoldRequest request) {
+        ScaffoldSelections selections = request.selections();
+        if (selections.transport() != ScaffoldSelections.Transport.NONE && !request.template().id().equals("local")) {
+            throw new IllegalArgumentException("selected transport requires the local network template");
+        }
+        if (selections.protocol() == ScaffoldSelections.ApplicationProtocol.JSON && !request.template().id().equals("local")) {
+            throw new IllegalArgumentException("JSON business dispatcher is currently wired only in the local template");
+        }
+        if (selections.protocol() == ScaffoldSelections.ApplicationProtocol.PROTOBUF && !request.template().id().equals("local")) {
+            throw new IllegalArgumentException("Protobuf business mapping requires the local template");
+        }
+        if (selections.architecture() == ScaffoldSelections.Architecture.KUBERNETES
+                && (!request.template().id().equals("local")
+                || !List.of(ScaffoldSelections.Transport.TCP, ScaffoldSelections.Transport.WEBSOCKET)
+                        .contains(selections.transport()))) {
+            throw new IllegalArgumentException("Kubernetes scaffold requires local template with TCP or WebSocket transport");
+        }
+    }
+
+    private boolean requestTransportSupportsServer(
+            final ScaffoldComponents.Selection selection, final ScaffoldTemplate template) {
+        return template.id().equals("local") && selection.components().contains("net");
+    }
+
+    private boolean requestUsesTcpSmoke(final ScaffoldSelections selections,
+            final ScaffoldComponents.Selection selection) {
+        // The selection is encoded in the generated placeholder; TCP is the only local client smoke.
+        // WebSocket and UDP still receive a server entrypoint and adapter contract, but no TCP client test.
+        return selections.transport() == ScaffoldSelections.Transport.TCP
+                || selections.transport() == ScaffoldSelections.Transport.NONE
+                && selection.components().contains("net");
     }
 
     private void addIfPresent(final List<FileMapping> mappings, final Path sourceRoot,
@@ -253,6 +379,12 @@ public final class ProjectScaffoldGenerator {
         if (mapping.template().startsWith("<wrapper>/")) {
             write(targetRoot, mapping.output(), ScaffoldWrapper.read(mapping.output()));
             if (mapping.output().equals("mvnw")) ScaffoldWrapper.executable(targetRoot.resolve(mapping.output()));
+            return;
+        }
+        if (mapping.template().startsWith("<deployment>/")) {
+            Path shared = sourceRoot.getParent().resolve("deployment-scaffold");
+            String content = Files.readString(shared.resolve(mapping.template().substring("<deployment>/".length())), StandardCharsets.UTF_8);
+            write(targetRoot, mapping.output(), ScaffoldTemplateTokens.render(content, values));
             return;
         }
         Path template = sourceRoot.resolve(mapping.template()).normalize();
@@ -289,7 +421,11 @@ public final class ProjectScaffoldGenerator {
             final Path target,
             final List<FileMapping> mappings,
             final String assemblyOutput,
+            final String adapterRequirementsOutput,
+            final String adapterRequirementsTestOutput,
             final String configOutput,
+            final String selectionOutput,
+            final String adapterContractsOutput,
             final ProjectScaffoldRequest request,
             final Map<String, String> values) throws IOException {
         List<OwnedFile> files = new ArrayList<>();
@@ -299,7 +435,14 @@ public final class ProjectScaffoldGenerator {
             }
         }
         files.add(new OwnedFile(assemblyOutput, "generated", "<runtime-assembly>", sha256(target.resolve(assemblyOutput))));
+        files.add(new OwnedFile(adapterRequirementsOutput, "generated", "<wizard-adapter-contracts>",
+                sha256(target.resolve(adapterRequirementsOutput))));
+        files.add(new OwnedFile(adapterRequirementsTestOutput, "generated", "<wizard-adapter-contract-tests>",
+                sha256(target.resolve(adapterRequirementsTestOutput))));
         files.add(new OwnedFile(configOutput, "generated", "<configuration>", sha256(target.resolve(configOutput))));
+        files.add(new OwnedFile(selectionOutput, "generated", "<wizard-selections>", sha256(target.resolve(selectionOutput))));
+        files.add(new OwnedFile(adapterContractsOutput, "generated", "<wizard-adapter-contracts-doc>",
+                sha256(target.resolve(adapterContractsOutput))));
         files.add(new OwnedFile("zero-scaffold.json", "generated", "zero-scaffold.json.tpl", ""));
         files.sort(java.util.Comparator.comparing(OwnedFile::path));
         StringBuilder rendered = new StringBuilder();
