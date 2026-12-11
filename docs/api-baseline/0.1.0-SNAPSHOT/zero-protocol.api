@@ -254,7 +254,6 @@ public void putBytes(int, byte[], int, int);
 public void putBytes(int, byte[], int, int);
 public void register(group.zn.zero.protocol.ProtocolDefinition);
 public void reset();
-public void run();
 public void skip(int);
 public void writeBoolean(boolean);
 public void writeBooleanArray(boolean[]);

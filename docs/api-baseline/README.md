@@ -1,5 +1,7 @@
 # P0-5 API Surface Gate
 
+2026-12-11：旧协议快照中的 `public void run()` 来自私有内部类 `NativeMemoryZeroBuffer.NativeMemoryCleanup`。改用 JNA 后移除此内部回调，并从快照中删去对应记录。原生缓冲区的公开方法与释放约定见[迁移说明](../migrations/20261211-native-buffer.zh-CN.md)。
+
 执行命令、稳定性分层与适用边界统一见[API 基线与兼容门禁](../operations/api-compatibility-gate.zh-CN.md)。
 
 该目录保存首批核心模块的 bootstrap API surface。manifest 由 `scripts/VerifyPublicApiCompatibility.java --generate` 生成，包含来源 commit 与受保护模块，不使用 `target/` 临时文件作为长期基线。
