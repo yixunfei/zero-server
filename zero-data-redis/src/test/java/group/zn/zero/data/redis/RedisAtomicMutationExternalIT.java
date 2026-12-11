@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.data.envelope.ZeroDataEnvelope;
+import group.zn.zero.data.envelope.ZeroDataEnvelopeStore.ConditionalWrite;
 import group.zn.zero.data.error.DataErrorCode;
 import java.util.List;
 import java.util.UUID;
@@ -48,7 +49,11 @@ class RedisAtomicMutationExternalIT {
             try {
                 for (String key : List.of(store.indexKey("id"), collectionIndexKey(), store.journalKey("id"))) {
                     client.set(key, "wrong-type");
-                    assertThrows(ZeroException.class, () -> store.saveIfVersion(envelope(), 0));
+                    assertEquals(DataErrorCode.WRITE_FAILED,
+                            assertThrows(ZeroException.class, () -> store.saveIfVersion(envelope(), 0)).errorCode());
+                    assertEquals(DataErrorCode.WRITE_FAILED,
+                            assertThrows(ZeroException.class, () -> store.saveIfVersionBatch(
+                                    List.of(new ConditionalWrite(envelope(), 0)))).errorCode());
                     assertFalse(client.exists(store.dataKey("id")));
                     assertFalse(client.exists(store.versionKey("id")));
                     client.del(key);

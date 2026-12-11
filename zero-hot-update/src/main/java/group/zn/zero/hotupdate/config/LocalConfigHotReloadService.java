@@ -435,7 +435,7 @@ public final class LocalConfigHotReloadService extends AbstractLifecycle {
         try {
             notifyObserver(request, result);
         } catch (RuntimeException observerFailure) {
-            failure.addSuppressed(observerFailure);
+            if (failure != observerFailure) failure.addSuppressed(observerFailure);
         }
     }
 
@@ -479,7 +479,7 @@ public final class LocalConfigHotReloadService extends AbstractLifecycle {
         try {
             preparedWatcher.close();
         } catch (RuntimeException closeFailure) {
-            originalFailure.addSuppressed(closeFailure);
+            if (originalFailure != closeFailure) originalFailure.addSuppressed(closeFailure);
         }
     }
 

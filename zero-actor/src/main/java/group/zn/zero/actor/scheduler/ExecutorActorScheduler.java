@@ -58,6 +58,10 @@ public final class ExecutorActorScheduler implements ActorScheduler, AutoCloseab
     private final AtomicInteger active = new AtomicInteger();
     /** 关闭状态。 */
     private final AtomicBoolean closed = new AtomicBoolean();
+    /** 所有条带均已核对关闭准入并移出排队消息。 */
+    private volatile boolean queuesClosed;
+    /** 关闭后已开始处理的实际阶段全部结束。 */
+    private final CompletableFuture<Void> drained = new CompletableFuture<>();
     /** 累计结束数。 */
     private final LongAdder completed = new LongAdder();
     /** 累计拒绝数。 */
@@ -315,8 +319,18 @@ public final class ExecutorActorScheduler implements ActorScheduler, AutoCloseab
             if (closed.get() && queue.pending == 0) stripe.lanes.remove(laneKey, queue);
         }
         active.decrementAndGet();
-        pending.decrementAndGet();
         completed.increment();
+        if (pending.decrementAndGet() == 0 && queuesClosed) drained.complete(null);
+    }
+
+    /**
+     * 停止准入并返回只读排空阶段。排队消息退出后，等待已开始的实际 handler 完成。
+     * 业务调用的超时观察与此阶段独立，外部执行器由组合根管理。
+     * @return 关闭排空阶段；不可为空，线程安全。
+     */
+    public CompletionStage<Void> closeAndDrain() {
+        close();
+        return drained.minimalCompletionStage();
     }
 
     private void failLane(final LaneKey laneKey, final LaneStripe stripe,
@@ -476,6 +490,8 @@ public final class ExecutorActorScheduler implements ActorScheduler, AutoCloseab
             }
         }
         rejected.add(failed.size());
+        queuesClosed = true;
+        if (pending.get() == 0) drained.complete(null);
         ZeroException failure = ZeroException.of(ActorErrorCode.SCHEDULER_CLOSED, "actor scheduler closed", null);
         failed.forEach(envelope -> envelope.completion().completeExceptionally(failure));
     }

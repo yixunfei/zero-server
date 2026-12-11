@@ -1,0 +1,10 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent><groupId>group.zn.zero</groupId><artifactId>zero-parent</artifactId><version>0.1.2-SNAPSHOT</version><relativePath>../zero-parent/pom.xml</relativePath></parent>
+  <artifactId>zero-ownership-rpc</artifactId>
+  <description>Optional owner-directed RPC with receive and storage fencing.</description>
+  <dependencies>
+    <dependency><groupId>group.zn.zero</groupId><artifactId>zero-ownership</artifactId></dependency>
+    <dependency><groupId>group.zn.zero</groupId><artifactId>zero-rpc</artifactId></dependency>
+  </dependencies>
+</project>

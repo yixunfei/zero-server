@@ -26,7 +26,7 @@ mvn -B -ntp -f examples/rpg-tcp-generated/pom.xml test exec:java
 
 单测使用可控时钟、内存连接、鉴权/限流替身和 Actor 消息端口；TCP 示例使用本机临时端口，不连接外部中间件。扩展时需继续验证状态、ErrorCode、线程归属、资源关闭和安全日志，不能只断言请求成功。
 
-生命周期和下一步安全边界见[生产网络契约](production-network-lifecycle-contract.zh-CN.md)，完整网关与真实恢复工作见[优化路线图](../optimization-roadmap.zh-CN.md)。
+生命周期和下一步安全边界见[生产网络契约](production-network-lifecycle-contract.zh-CN.md)，完整网关与真实恢复工作见[优化路线图](../planning/prototype-roadmap.zh-CN.md)。
 
 最小可定制化回归还覆盖关闭心跳后的握手/鉴权超时、迟到鉴权不重开连接、入站队列溢出，以及显式安全链的鉴权拒绝和重放拒绝。PNFT-07 先确认建立连接再拒绝业务帧，避免仅测试到握手限流。
 # 2026-09-28 报告核实补充

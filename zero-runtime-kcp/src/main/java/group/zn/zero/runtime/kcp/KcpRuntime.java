@@ -24,7 +24,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** 可选 KCP 装配模块；不安装即不启动资源，可按不同名字安装多个场景监听器。 @author zn */
+/**
+ * 可选 KCP 装配模块；不安装即不启动资源，可按不同名字安装多个场景监听器。
+ *
+ * <p>用不同名称装配多个 KCP 服务，并通过同名键取回监听器。
+ * 每个实例独立配置监听与容量预算，组合根负责对应生命周期。</p>
+ *
+ * @author zn
+ */
 public final class KcpRuntime {
     private KcpRuntime() { }
     /** @param name 配置级稳定名称。 @return 服务能力 key；不可变、线程安全。 */

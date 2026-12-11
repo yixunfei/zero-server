@@ -2,7 +2,11 @@ package group.zn.zero.statesync;
 
 import java.util.Map;
 
-/** Immutable synchronization envelope. */
+/**
+ * 状态同步信封，摘要在构造时确定。普通 Map 只复制顶层，调用方须保证嵌套值在使用期间保持不变。
+ * 需要隔离可变容器时先用 {@link #preparePayload(Map)} 生成可共享的深快照。
+ * @author zn
+ */
 public record SyncEnvelope(String sceneId, String observerId, long syncSeq, long baselineVersion,
                            long stateVersion, Kind kind, Map<String, Object> payload, String payloadHash) {
     /** 创建并校验 payload 内容摘要；普通 Map 会复制并重新计算。 */

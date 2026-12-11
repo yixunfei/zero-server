@@ -23,6 +23,8 @@ import org.apache.kafka.common.TopicPartition;
 final class KafkaRpcConsumerBatch implements ConsumerRebalanceListener {
     /** 所有 consumer 操作仅在所属 poll 线程执行。 */
     private final Consumer<String, byte[]> consumer;
+    /** 所属 worker 的初次分区分配信号。 */
+    private final Runnable assigned;
     /** 分区级在途处理状态；所有结构访问仅由 consumer poll 线程执行。 */
     private final Map<TopicPartition, PendingPartition> pending = new HashMap<>();
     /** 有在途批次时发生重平衡，必须重建 consumer 才能恢复保留分区的读取位置。 */
@@ -30,7 +32,13 @@ final class KafkaRpcConsumerBatch implements ConsumerRebalanceListener {
 
     /** 创建线程封闭的批次确认器。 */
     KafkaRpcConsumerBatch(final Consumer<String, byte[]> consumer) {
+        this(consumer, () -> { });
+    }
+
+    /** 生产 worker 在非空分区回调时确认可以接收请求。 */
+    KafkaRpcConsumerBatch(final Consumer<String, byte[]> consumer, final Runnable assigned) {
         this.consumer = consumer;
+        this.assigned = assigned;
     }
 
     /**
@@ -140,6 +148,7 @@ final class KafkaRpcConsumerBatch implements ConsumerRebalanceListener {
     @Override
     public void onPartitionsAssigned(final Collection<TopicPartition> partitions) {
         consumer.resume(partitions);
+        if (!partitions.isEmpty()) assigned.run();
     }
 
     /** 返回本次 poll 中指定分区最后一条记录之后的提交 offset。 */

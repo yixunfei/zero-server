@@ -24,4 +24,19 @@ public interface ServerFrameHandler {
      * @throws group.zn.zero.core.error.ZeroException 处理失败时抛出，必须绑定 ErrorCode。
      */
     CompletionStage<List<ProtocolFrame>> handle(IConnection connection, ProtocolFrame frame);
+
+    /**
+     * 处理携带原始准入期限的帧；默认在调用两参委托前检查，异步实现须继续传递期限。
+     * 默认不增加定时器或取消业务，不宣称旧两参调用或全部传输已经实施总期限。
+     * @param connection 连接，不可为空。
+     * @param frame 协议帧，不可为空。
+     * @param deadline 在完整帧准入时固定的期限，不可为空，不得重新起算。
+     * @return 实际处理完成信号；不因观察超时提前释放业务资源。
+     * @throws group.zn.zero.core.error.ZeroException 期限已耗尽或处理失败。
+     */
+    default CompletionStage<List<ProtocolFrame>> handle(
+            final IConnection connection, final ProtocolFrame frame, final RequestDeadline deadline) {
+        java.util.Objects.requireNonNull(deadline, "deadline").requireRemaining();
+        return handle(connection, frame);
+    }
 }

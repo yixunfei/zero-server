@@ -46,3 +46,24 @@ benchmark-results/
 # OS
 .DS_Store
 Thumbs.db
+.workbuddy-ai/
+.workbuddy/
+workbuddy-ai/
+.agents/
+.claude/
+.opencode/
+.tmp-evidence/
+/plans/
+/docs/archive/
+/docs/audits/
+/docs/planning/
+/docs/reports/
+.audit-*.md
+
+# Local design history and verification notes
+/docs/releases/20261031-candidate*.md
+/docs/releases/20261101-prototype-builder-candidate.zh-CN.md
+/docs/product-design.zh-CN.md
+/docs/prototype/requirements.zh-CN.md
+/docs/migrations/20261019-new-prototype-builder-session.zh-CN.md
+/docs/migrations/20261026-guided-integration-plan.zh-CN.md

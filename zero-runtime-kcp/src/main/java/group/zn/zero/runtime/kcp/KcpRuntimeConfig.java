@@ -104,7 +104,7 @@ final class KcpRuntimeConfig {
                 new NetworkTuning(t.transport(), t.backlog(), t.writeLowWaterMark(), t.writeHighWaterMark(),
                         number(config, "maxPendingBytesPerConnection", t.maxPendingBytesPerConnection()),
                         number(config, "maxPendingBytesTotal", t.maxPendingBytesTotal()), t.flushConsolidationLimit(),
-                        t.preserveTcpFrameOrder(), t.maxOrderedInboundFrames(), t.maxOrderedInboundBytes()));
+                        t.preserveTcpFrameOrder(), t.maxInboundFrames(), t.maxInboundBytes()));
     }
     private String value(final ComponentConfig config, final String key) { return config.require(keys.get(key)); }
     private long number(final ComponentConfig config, final String key, final long fallback) {

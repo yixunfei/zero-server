@@ -63,7 +63,7 @@ public final class RuntimeDeadline {
     public Duration remaining() {
         long elapsed = nanoTime.getAsLong() - startedNanos;
         if (elapsed <= 0L) {
-            return timeout;
+            return Duration.ofNanos(timeoutNanos);
         }
         long remainingNanos = timeoutNanos - elapsed;
         return remainingNanos <= 0L ? Duration.ZERO : Duration.ofNanos(remainingNanos);

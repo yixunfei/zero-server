@@ -1,5 +1,7 @@
 # 按需装配与实现替换
 
+> 2026-10-18 产品方向说明：本页是运行时维护与高级接入的手工装配参考。 项目主目标已转向[按游戏需求生成服务端原型](../prototype/README.md)，新规格链路尚待实现；现有模板/示例通过不等于任意游戏需求已交付。
+
 新增统一配置消费、实际计划配置诊断及显式 catalog 使用方法见[配置与目录指南](configuration-and-catalog.zh-CN.md)。
 
 业务工程使用 `zero-bom` 对齐版本，只声明需要的集成模块。`zero-server-starter` 和 `zero-server-starter-production` 是全量便利组合包；需要精简依赖时，从下面的独立入口开始。

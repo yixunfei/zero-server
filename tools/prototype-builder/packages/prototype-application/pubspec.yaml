@@ -1,0 +1,13 @@
+name: prototype_application
+description: Pure Dart application use cases and composition planner.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  prototype_domain:
+    path: ../prototype-domain
+  prototype_catalog:
+    path: ../prototype-catalog
+dev_dependencies:
+  test: ^1.25.0

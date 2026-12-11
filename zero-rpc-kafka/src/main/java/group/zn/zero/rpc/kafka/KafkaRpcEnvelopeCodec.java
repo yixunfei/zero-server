@@ -31,7 +31,10 @@ public final class KafkaRpcEnvelopeCodec {
     /**
      * 当前线格式版本。
      */
-    private static final byte VERSION = 1;
+    private static final byte VERSION = 2;
+
+    /** 无父上下文继续使用v1，与既有保留消息/旧节点的线格式一致。 */
+    private static final byte LEGACY_VERSION = 1;
 
     /**
      * 最大字符串字节数。
@@ -58,7 +61,8 @@ public final class KafkaRpcEnvelopeCodec {
         try {
             ByteArrayOutputStream bytes = new BoundedEnvelopeOutput();
             DataOutputStream out = new DataOutputStream(bytes);
-            writeHeader(out, KafkaRpcEnvelopeKind.REQUEST);
+            byte version = current.traceParent().isEmpty() ? LEGACY_VERSION : VERSION;
+            writeHeader(out, KafkaRpcEnvelopeKind.REQUEST, version);
             writeString(out, current.correlationId());
             writeString(out, current.replyTopic());
             writeString(out, current.serviceName());
@@ -71,6 +75,7 @@ public final class KafkaRpcEnvelopeCodec {
             writeString(out, current.partitionKey());
             writeMetadata(out, current.securityMetadata());
             writeBytes(out, current.payload());
+            if (version == VERSION) writeString(out, current.traceParent());
             out.flush();
             return bytes.toByteArray();
         } catch (IOException | RuntimeException ex) {
@@ -90,7 +95,7 @@ public final class KafkaRpcEnvelopeCodec {
         try {
             ByteArrayOutputStream bytes = new BoundedEnvelopeOutput();
             DataOutputStream out = new DataOutputStream(bytes);
-            writeHeader(out, KafkaRpcEnvelopeKind.RESPONSE);
+            writeHeader(out, KafkaRpcEnvelopeKind.RESPONSE, LEGACY_VERSION);
             writeString(out, current.correlationId());
             writeString(out, current.traceId());
             writeString(out, current.errorCode().category().name());
@@ -116,9 +121,10 @@ public final class KafkaRpcEnvelopeCodec {
         try {
             if (payload.length > MAX_ENVELOPE_BYTES) throw new IllegalArgumentException("kafka rpc envelope is too large");
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload));
-            KafkaRpcEnvelopeKind kind = readHeader(in);
+            byte version = readHeader(in);
+            KafkaRpcEnvelopeKind kind = KafkaRpcEnvelopeKind.fromWireCode(in.readByte());
             KafkaRpcEnvelope envelope = kind == KafkaRpcEnvelopeKind.REQUEST
-                    ? KafkaRpcEnvelope.request(readRequest(in)) : KafkaRpcEnvelope.response(readResponse(in));
+                    ? KafkaRpcEnvelope.request(readRequest(in, version)) : KafkaRpcEnvelope.response(readResponse(in));
             if (in.available() != 0) throw new IllegalArgumentException("trailing kafka rpc envelope bytes");
             return envelope;
         } catch (IOException | RuntimeException ex) {
@@ -126,38 +132,49 @@ public final class KafkaRpcEnvelopeCodec {
         }
     }
 
-    private void writeHeader(final DataOutputStream out, final KafkaRpcEnvelopeKind kind) throws IOException {
+    private void writeHeader(final DataOutputStream out, final KafkaRpcEnvelopeKind kind, final byte version) throws IOException {
         out.writeInt(MAGIC);
-        out.writeByte(VERSION);
+        out.writeByte(version);
         out.writeByte(kind.wireCode());
     }
 
-    private KafkaRpcEnvelopeKind readHeader(final DataInputStream in) throws IOException {
+    private byte readHeader(final DataInputStream in) throws IOException {
         int magic = in.readInt();
         if (magic != MAGIC) {
             throw new IllegalArgumentException("invalid kafka rpc envelope magic");
         }
         byte version = in.readByte();
-        if (version != VERSION) {
+        if (version != VERSION && version != LEGACY_VERSION) {
             throw new IllegalArgumentException("unsupported kafka rpc envelope version: " + version);
         }
-        return KafkaRpcEnvelopeKind.fromWireCode(in.readByte());
+        return version;
     }
 
-    private RpcRequest readRequest(final DataInputStream in) throws IOException {
-        return new RpcRequest(
-                readString(in),
-                readString(in),
-                readString(in),
-                readString(in),
-                readString(in),
-                Instant.ofEpochMilli(in.readLong()),
-                RpcMode.valueOf(readString(in)),
-                readString(in),
-                readString(in),
-                readString(in),
-                readMetadata(in),
-                readBytes(in));
+    private RpcRequest readRequest(final DataInputStream in, final byte version) throws IOException {
+        String correlation = readString(in);
+        String reply = readString(in);
+        String service = readString(in);
+        String method = readString(in);
+        String trace = readString(in);
+        Instant timeout = Instant.ofEpochMilli(in.readLong());
+        RpcMode mode = RpcMode.valueOf(readString(in));
+        String topic = readString(in);
+        String group = readString(in);
+        String partition = readString(in);
+        SecurityMetadataSnapshot metadata = readMetadata(in);
+        byte[] payload = readBytes(in);
+        String parent = version == VERSION ? readTraceParent(in) : "";
+        return new RpcRequest(correlation, reply, service, method, trace, timeout, mode,
+                topic, group, partition, metadata, payload, parent);
+    }
+
+    /** 父上下文在分配前使用独立55字节预算，不采用普通字符串的1MiB上限。 */
+    private String readTraceParent(final DataInputStream in) throws IOException {
+        int length = readLength(in, RpcRequest.MAX_TRACE_PARENT_CHARACTERS, "trace parent is too large");
+        if (length != RpcRequest.MAX_TRACE_PARENT_CHARACTERS) throw new IllegalArgumentException("trace parent length is invalid");
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private RpcResponse readResponse(final DataInputStream in) throws IOException {

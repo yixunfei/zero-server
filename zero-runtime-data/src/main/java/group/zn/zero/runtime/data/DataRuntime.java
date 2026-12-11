@@ -21,7 +21,12 @@ import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 import java.util.Map;
 
-/** Explicit data bindings and lazy local providers. */
+/**
+ * Explicit data bindings and lazy local providers.
+ *
+ * <p>用 repositories(roleBindings) 将业务角色映射到仓库来源。
+ * 业务从 REPOSITORIES 查找仓库；选择来源前检查角色、实体及后端配置是否匹配。</p>
+ */
 public final class DataRuntime {
     public static final ComponentKey<PersistenceManager> PERSISTENCE_MANAGER = ComponentKey.single(
             StandardRuntimeCapabilityModel.PERSISTENCE_MANAGER, PersistenceManager.class);

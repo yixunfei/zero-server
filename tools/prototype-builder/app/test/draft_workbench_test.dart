@@ -1,0 +1,334 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prototype_builder_app/architecture_board.dart';
+import 'package:prototype_builder_app/blueprint_file_actions.dart';
+import 'package:prototype_builder_app/draft_picker.dart';
+import 'package:prototype_builder_app/main.dart';
+import 'package:prototype_builder_app/project_requirements_step.dart';
+import 'package:prototype_domain/prototype_domain.dart';
+import 'package:prototype_infrastructure/prototype_infrastructure.dart';
+
+class _Drafts implements BlueprintDraftStorePort {
+  final documents = <String, BlueprintDocument>{};
+  final damaged = <BlueprintDraftInfo>[];
+  bool failLoad = false;
+  int loads = 0;
+  Completer<void>? pendingSave;
+  int saves = 0;
+
+  @override
+  Future<List<BlueprintDraftInfo>> listDrafts() async => [
+    for (final document in documents.values)
+      BlueprintDraftInfo(id: document.project.id, name: document.project.name),
+    ...damaged,
+  ];
+  @override
+  Future<BlueprintDocument?> load(String id) async {
+    loads++;
+    if (failLoad) throw const BlueprintStoreException('读取失败，草稿原文件已保留。');
+    return documents[id];
+  }
+
+  @override
+  Future<void> save(BlueprintDocument blueprint) async {
+    saves++;
+    await pendingSave?.future;
+    documents[blueprint.project.id] = blueprint;
+  }
+}
+
+class _Picker implements BlueprintFilePickerPort {
+  @override
+  Future<String?> chooseBlueprintToOpen() async => 'import.json';
+  @override
+  Future<String?> chooseJsonToSave(String suggestedName) async => null;
+  @override
+  Future<String?> chooseOutputDirectory() async => null;
+  @override
+  Future<String?> chooseRepositoryDirectory() async => null;
+}
+
+class _Files implements JsonFileAccessPort {
+  String input;
+  _Files(this.input);
+  @override
+  Future<String> read(String path) async => input;
+  @override
+  Future<void> write(String path, String contents) async {}
+}
+
+BlueprintDocument _draft(String id, String name) => BlueprintDocument(
+  project: ProjectSpec(id: id, name: name),
+);
+BlueprintDocument _current(WidgetTester tester) => tester
+    .widget<ProjectRequirementsStep>(find.byType(ProjectRequirementsStep))
+    .blueprint;
+
+Future<void> _rename(WidgetTester tester, String value) async {
+  final step = tester.widget<ProjectRequirementsStep>(
+    find.byType(ProjectRequirementsStep),
+  );
+  final field = find.byWidgetPredicate(
+    (widget) =>
+        widget is TextField &&
+        identical(widget.controller, step.nameController),
+  );
+  await tester.ensureVisible(field);
+  await tester.enterText(field, value);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _open(WidgetTester tester, String name) async {
+  await tester.tap(find.byTooltip('打开草稿'));
+  await tester.pumpAndSettle();
+  expect(find.byType(DraftPickerDialog), findsOneWidget);
+  await tester.tap(find.text(name));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('a pending draft save excludes a second save and opening another draft',
+      (tester) async {
+    final store = _Drafts()
+      ..documents['other'] = _draft('other', '其他项目')
+      ..pendingSave = Completer<void>();
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+    );
+    await _rename(tester, '待保存的修改');
+    final id = _current(tester).project.id;
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('打开草稿'));
+    await tester.pumpAndSettle();
+    expect(store.saves, 1);
+    expect(find.byType(DraftPickerDialog), findsNothing);
+    store.pendingSave!.complete();
+    await tester.pumpAndSettle();
+    expect(store.documents[id]?.project.name, '待保存的修改');
+    await _open(tester, '其他项目');
+    expect(_current(tester).project.id, 'other');
+  });
+
+  testWidgets('opens a legacy draft and updates the same ID after editing', (
+    tester,
+  ) async {
+    final store = _Drafts()..documents['new-game'] = _draft('new-game', '旧版草稿');
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+    );
+    await _open(tester, '旧版草稿');
+    expect(_current(tester).project.id, 'new-game');
+    await _rename(tester, '继续开发的项目');
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    expect(store.documents.keys, ['new-game']);
+    expect(store.documents['new-game']?.project.name, '继续开发的项目');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'opening a draft protects unsaved edits until replacement is chosen',
+    (tester) async {
+      final store = _Drafts()..documents['saved'] = _draft('saved', '已保存项目');
+      await tester.pumpWidget(
+        PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+      );
+      final originalId = _current(tester).project.id;
+      await _rename(tester, '未保存设计');
+      await _open(tester, '已保存项目');
+      expect(find.text('替换未保存的设计？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, originalId);
+      expect(_current(tester).project.name, '未保存设计');
+      await _open(tester, '已保存项目');
+      await tester.tap(find.text('替换当前设计'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, 'saved');
+      expect(_current(tester).project.name, '已保存项目');
+    },
+  );
+
+  testWidgets(
+    'damaged rows remain visible and cannot load or replace a design',
+    (tester) async {
+      final store = _Drafts()
+        ..damaged.add(
+          const BlueprintDraftInfo(id: 'damaged', issue: '草稿内容损坏；原文件已保留。'),
+        );
+      await tester.pumpWidget(
+        PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+      );
+      final id = _current(tester).project.id;
+      await tester.tap(find.byTooltip('打开草稿'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('damaged'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('原文件已保留'), findsOneWidget);
+      expect(store.loads, 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, id);
+    },
+  );
+
+  testWidgets(
+    'a load failure preserves the current design and reports the failure',
+    (tester) async {
+      final store = _Drafts()
+        ..documents['saved'] = _draft('saved', '失败草稿')
+        ..failLoad = true;
+      await tester.pumpWidget(
+        PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+      );
+      final id = _current(tester).project.id;
+      await _rename(tester, '保留当前设计');
+      await _open(tester, '失败草稿');
+      expect(_current(tester).project.id, id);
+      expect(_current(tester).project.name, '保留当前设计');
+      expect(find.textContaining('打开草稿失败'), findsOneWidget);
+    },
+  );
+
+  testWidgets('new workbench projects receive independent stable draft IDs', (
+    tester,
+  ) async {
+    final store = _Drafts();
+    final actions = BlueprintFileActions(store: store);
+    await tester.pumpWidget(PrototypeBuilderApp(fileActions: actions));
+    final first = _current(tester).project.id;
+    await _rename(tester, '第一个项目');
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    await _rename(tester, '第一个项目改名');
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    expect(_current(tester).project.id, first);
+    expect(store.documents, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(PrototypeBuilderApp(fileActions: actions));
+    final second = _current(tester).project.id;
+    expect(second, isNot(first));
+    await _rename(tester, '第二个项目');
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    expect(store.documents, hasLength(2));
+    expect(store.documents[first]?.project.name, '第一个项目改名');
+    expect(store.documents[second]?.project.name, '第二个项目');
+  });
+
+  testWidgets(
+    'import preserves the imported ID and asks before replacing unsaved work',
+    (tester) async {
+      final store = _Drafts();
+      final input = _Files(jsonEncode(_draft('imported', '导入项目').toJson()));
+      await tester.pumpWidget(
+        PrototypeBuilderApp(
+          fileActions: BlueprintFileActions(
+            store: store,
+            filePicker: _Picker(),
+            files: input,
+          ),
+        ),
+      );
+      final initial = _current(tester).project.id;
+      await _rename(tester, '尚未保存');
+      await tester.tap(find.byTooltip('导入蓝图 JSON'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, initial);
+      await tester.tap(find.byTooltip('导入蓝图 JSON'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('替换当前设计'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, 'imported');
+      input.input = '{"unsafe":"never-echo-this-sentinel",';
+      await tester.tap(find.byTooltip('导入蓝图 JSON'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, 'imported');
+      expect(find.textContaining('导入失败'), findsOneWidget);
+      expect(find.textContaining('never-echo-this-sentinel'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'restarting quick start allocates a new ID without changing saved drafts',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = _Drafts()..documents['saved'] = _draft('saved', '旧项目');
+      await tester.pumpWidget(
+        PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+      );
+      await _open(tester, '旧项目');
+      expect(_current(tester).schemaVersion, '1.2.0');
+      await tester.ensureVisible(find.text('重新快速开局'));
+      await tester.tap(find.text('重新快速开局'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清空并重新开始'));
+      await tester.pumpAndSettle();
+      expect(_current(tester).project.id, isNot('saved'));
+      expect(store.documents['saved']?.project.name, '旧项目');
+      expect(store.documents['saved']?.schemaVersion, '1.2.0');
+      final board = find.byKey(const ValueKey('workbench-architecture-board'));
+      await tester.ensureVisible(board);
+      await tester.tap(board);
+      await tester.pumpAndSettle();
+      final snapshot = tester
+          .widget<ArchitectureBoard>(find.byType(ArchitectureBoard))
+          .snapshot;
+      expect(snapshot.blueprint.schemaVersion, ModuleInstanceSpec.schemaVersion);
+      expect(snapshot.blueprint.architecture.allObjects, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'real file store resumes a saved draft through the desktop action',
+    (tester) async {
+      final root = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('draft-workbench-disk-'),
+      );
+      final store = JsonFileBlueprintStore(root: root!);
+      await tester.runAsync(() => store.save(_draft('disk-draft', '磁盘草稿')));
+      Future<void> waitForDiskResult(bool Function() isVisible) async {
+        final elapsed = Stopwatch()..start();
+        while (!isVisible() && elapsed.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pumpAndSettle();
+        }
+      }
+
+      try {
+        await tester.pumpWidget(
+          PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+        );
+        await tester.runAsync(() => tester.tap(find.byTooltip('打开草稿')));
+        final draftRow = find.text('磁盘草稿');
+        await waitForDiskResult(() => draftRow.evaluate().isNotEmpty);
+        expect(draftRow, findsOneWidget);
+        await tester.runAsync(() => tester.tap(draftRow));
+        await waitForDiskResult(
+          () => _current(tester).project.id == 'disk-draft',
+        );
+        expect(_current(tester).project.id, 'disk-draft');
+        expect(_current(tester).project.name, '磁盘草稿');
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() => root.delete(recursive: true));
+      }
+    },
+  );
+}

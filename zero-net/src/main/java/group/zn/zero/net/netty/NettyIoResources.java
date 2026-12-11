@@ -19,7 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class NettyIoResources implements AutoCloseable {
     /** 有界关闭期限；不等待默认 quiet period。 */
-    static final int CLOSE_SECONDS = 5;
+    static final long DEFAULT_CLOSE_MILLIS = 5000;
+    /** 关闭等待和 Netty 组终止期限，毫秒。 */
+    private final long closeMillis;
     /** 实际传输类型，AUTO 解析为 NIO。 */
     private final NetworkTransport transport;
     /** 接入线程组；纯 UDP 资源不创建 boss。 */
@@ -31,7 +33,8 @@ public final class NettyIoResources implements AutoCloseable {
     /** 所有组实际结束的信号，不向调用者暴露可修改原件。 */
     private final CompletableFuture<Void> termination;
 
-    private NettyIoResources(final ServerOptions options) {
+    private NettyIoResources(final ServerOptions options, final long closeMillis) {
+        this.closeMillis = closeMillis;
         transport = effective(options.tuning().transport());
         EventLoopGroup acceptors = datagram(options) ? null
                 : NettyTransportFactory.eventLoops(transport, options.bossThreads());
@@ -39,7 +42,7 @@ public final class NettyIoResources implements AutoCloseable {
             workers = NettyTransportFactory.eventLoops(transport, options.workerThreads());
         } catch (RuntimeException | Error failure) {
             if (acceptors != null) {
-                try { acceptors.shutdownGracefully(0, CLOSE_SECONDS, TimeUnit.SECONDS); }
+                try { acceptors.shutdownGracefully(0, closeMillis, TimeUnit.MILLISECONDS); }
                 catch (RuntimeException | Error cleanup) {
                     if (cleanup != failure) failure.addSuppressed(cleanup);
                 }
@@ -58,8 +61,22 @@ public final class NettyIoResources implements AutoCloseable {
      * @throws ZeroException 传输不可用或资源创建失败。
      */
     public static NettyIoResources open(final ServerOptions options) {
+        return open(options, DEFAULT_CLOSE_MILLIS);
+    }
+
+    /**
+     * 使用显式关闭期限创建调用方拥有的 IO 资源；校验完成前不取得资源。
+     * @param options 传输和线程预算；不可为空。
+     * @param closeMillis 单次 close 总等待期限，1..300000 毫秒；0 不表示无限或默认。
+     * @return 新资源；调用方拥有并负责先停止借用服务、再关闭本资源。
+     * @throws IllegalArgumentException 期限越界。
+     * @throws NullPointerException 配置为空。
+     * @throws ZeroException 传输不可用或资源创建失败。
+     */
+    public static NettyIoResources open(final ServerOptions options, final long closeMillis) {
         Objects.requireNonNull(options, "options");
-        try { return new NettyIoResources(options); }
+        validateCloseMillis(closeMillis);
+        try { return new NettyIoResources(options, closeMillis); }
         catch (RuntimeException failure) {
             throw ZeroException.of(NetErrorCode.START_FAILED, "create Netty IO resources failed", failure);
         }
@@ -73,17 +90,28 @@ public final class NettyIoResources implements AutoCloseable {
     /** @return 所有组实际结束的独立完成信号；调用者取消不会取消组关闭，线程安全。 */
     public CompletionStage<Void> termination() { return termination.copy(); }
 
+    /** @return 实际关闭期限，毫秒；不可变，线程安全。 */
+    public long closeMillis() { return closeMillis; }
+
     /**
-     * 关闭所属组；外部线程最多等待 5 秒，在本资源 IO 线程只发起关闭，避免自等待。
+     * 关闭所属组；外部线程最多等待 closeMillis，在本资源 IO 线程只发起关闭，避免自等待。
      * 已关联的 server 应先停止接入和关闭连接；重复调用幂等，保留线程中断状态。
+     * 返回或超时不强制终止仍在运行的任务，实际结束须观察 termination()。
      * @throws ZeroException 外部线程等待超时或组终止失败。
      */
     @Override public void close() {
+        long deadline = closeDeadline(closeMillis);
+        initiateClose();
+        if (!inEventLoop()) awaitUntil(termination, deadline);
+    }
+
+    /** 发起全部组终止而不等待；供 server 在同一个总期限内组合 channel 与组关闭。 */
+    void initiateClose() {
         if (closed.compareAndSet(false, true)) {
             Throwable failure = null;
-            try { if (boss != null) boss.shutdownGracefully(0, CLOSE_SECONDS, TimeUnit.SECONDS); }
+            try { if (boss != null) boss.shutdownGracefully(0, closeMillis, TimeUnit.MILLISECONDS); }
             catch (RuntimeException | Error cause) { failure = cause; }
-            try { workers.shutdownGracefully(0, CLOSE_SECONDS, TimeUnit.SECONDS); }
+            try { workers.shutdownGracefully(0, closeMillis, TimeUnit.MILLISECONDS); }
             catch (RuntimeException | Error cause) {
                 if (failure == null) failure = cause;
                 else if (failure != cause) failure.addSuppressed(cause);
@@ -91,7 +119,6 @@ public final class NettyIoResources implements AutoCloseable {
             if (failure instanceof Error error) throw error;
             if (failure instanceof RuntimeException exception) throw exception;
         }
-        if (!inEventLoop()) await(termination);
     }
 
     void validate(final ServerOptions options) {
@@ -155,9 +182,18 @@ public final class NettyIoResources implements AutoCloseable {
         return result;
     }
 
-    static void await(final CompletableFuture<Void> result) {
+    static void validateCloseMillis(final long closeMillis) {
+        if (closeMillis < 1 || closeMillis > 300000) {
+            throw new IllegalArgumentException("closeMillis must be in 1..300000 milliseconds");
+        }
+    }
+
+    static long closeDeadline(final long closeMillis) {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeMillis);
+    }
+
+    static void awaitUntil(final CompletableFuture<Void> result, final long deadline) {
         boolean interrupted = Thread.interrupted();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CLOSE_SECONDS);
         try {
             while (true) {
                 try {

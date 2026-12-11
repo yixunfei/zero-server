@@ -17,6 +17,25 @@ import org.junit.jupiter.api.Test;
  * @author zn
  */
 class PrometheusExporterTest {
+    /** 新帧入口连续输出 family、不带 timestamp，并在响应/项数预算越界时失败。 */
+    @Test
+    void currentFrameHasContiguousFamiliesAndBoundedOutput() {
+        var first = new MetricDefinition("first", "first help", "count", List.of());
+        var second = new MetricDefinition("second", "second help", "count", List.of());
+        var exporter = new PrometheusExporter();
+        String output = exporter.exportCurrent(List.of(first, second), List.of(
+                new MetricSample("second", 2, Map.of(), Instant.EPOCH),
+                new MetricSample("first", 1, Map.of(), Instant.EPOCH)));
+        assertEquals("# HELP first first help\n# TYPE first gauge\nfirst 1.0\n"
+                + "# HELP second second help\n# TYPE second gauge\nsecond 2.0\n", output);
+        assertThrows(ZeroException.class, () -> exporter.exportCurrent(
+                java.util.Collections.nCopies(65, first), List.of()));
+        assertThrows(ZeroException.class, () -> exporter.exportCurrent(List.of(first),
+                java.util.Collections.nCopies(65, new MetricSample("first", 1, Map.of(), Instant.EPOCH))));
+        var large = new MetricDefinition("large", "字".repeat(22000), "count", List.of());
+        assertThrows(ZeroException.class, () -> exporter.exportCurrent(List.of(large), List.of()));
+    }
+
     /** 指标类型由定义决定，名称后缀不影响导出语义。 */
     @Test void explicitMetricTypeOverridesNameConvention() {
         var registry = new InMemoryMetricRegistry();

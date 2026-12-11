@@ -19,6 +19,7 @@ import group.zn.zero.codegen.model.ProtocolTypeKind;
 import group.zn.zero.core.error.ZeroException;
 import group.zn.zero.protocol.ProtocolDefinition;
 import group.zn.zero.protocol.ProtocolFeature;
+import group.zn.zero.protocol.codec.JsonProtocolCodec;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -104,12 +105,17 @@ public final class JavaCodegenRenderer {
             writeGeneratedFile(layout.dtoDir().resolve(item.name() + ".java"), renderTemplate("enum.java.ftl",
                     enumModel(layout.dtoPackage(), item)), outputs);
         }
+        Set<String> jsonMessages = jsonMessages(request);
         for (ProtocolMessage message : request.document().messages()) {
             String dtoName = dtoName(message.name(), dtoSuffix);
             writeGeneratedFile(layout.dtoDir().resolve(dtoName + ".java"), renderTemplate("message.java.ftl",
                     messageModel(layout.dtoPackage(), message, dtoSuffix)), outputs);
             writeGeneratedFile(layout.codecDir().resolve(dtoName + "Codec.java"),
                     renderTemplate("codec.java.ftl", codecModel(layout, message, project, dtoSuffix)), outputs);
+            if (jsonMessages.contains(message.name())) {
+                writeGeneratedFile(layout.codecDir().resolve(dtoName + "JsonCodec.java"),
+                        renderTemplate("jsonCodec.java.ftl", jsonCodecModel(layout, message, dtoSuffix)), outputs);
+            }
         }
         writeGeneratedFile(layout.protocolDir().resolve("ProtocolIds.java"), renderTemplate("protocolIds.java.ftl",
                 protocolIdsModel(layout.protocolPackage(), request.document().protocols())), outputs);
@@ -222,7 +228,9 @@ public final class JavaCodegenRenderer {
                 "group.zn.zero.protocol.ProtocolDefinition",
                 "group.zn.zero.protocol.ProtocolDirection",
                 "group.zn.zero.protocol.ProtocolFeature",
+                "group.zn.zero.protocol.error.ProtocolErrorCode",
                 "group.zn.zero.protocol.registry.ProtocolRegistry",
+                "group.zn.zero.core.error.ZeroException",
                 "java.util.List",
                 "java.util.Objects",
                 "java.util.Set"));
@@ -260,6 +268,10 @@ public final class JavaCodegenRenderer {
         for (ProtocolMethod method : methods) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("signature", methodSignature(method, dtoSuffix));
+            String signature = methodSignature(method, dtoSuffix);
+            String resultType = method.responseMessage().isBlank() ? "R" : dtoName(method.responseMessage(), dtoSuffix);
+            item.put("asyncSignature", "java.util.concurrent.CompletionStage<" + resultType + ">"
+                    + signature.substring(signature.indexOf(' ')));
             item.put("comment", commentOrDefault(method.comment(), "处理 " + method.methodName() + " 协议事件。"));
             item.put("methodName", method.methodName());
             items.add(item);
@@ -282,11 +294,19 @@ public final class JavaCodegenRenderer {
         imports.add("java.util.Map");
         imports.add("java.util.Objects");
         Map<String, List<ProtocolMethod>> grouped = new LinkedHashMap<>();
+        boolean hasJsonHandlers = false;
         for (ProtocolMethod method : methods) {
             grouped.computeIfAbsent(method.boName(), ignored -> new ArrayList<>()).add(method);
             imports.add(layout.dtoPackage() + "." + dtoName(method.requestMessage(), dtoSuffix));
             imports.add(layout.boPackage() + "." + method.boName());
             imports.add(layout.codecPackage() + "." + dtoName(method.requestMessage(), dtoSuffix) + "Codec");
+            if (JsonProtocolCodec.DEFAULT_NAME.equals(method.definition().codecName())) {
+                hasJsonHandlers = true;
+                imports.add(layout.codecPackage() + "." + dtoName(method.requestMessage(), dtoSuffix) + "JsonCodec");
+            }
+        }
+        if (hasJsonHandlers) {
+            imports.add(layout.protocolPackage() + ".GeneratedProtocolDefinitions");
         }
 
         List<Map<String, Object>> registrations = new ArrayList<>();
@@ -301,8 +321,12 @@ public final class JavaCodegenRenderer {
                 handler.put("protocolConstant", constantName(method.definition().name()));
                 handler.put("requestMessage", dtoName(method.requestMessage(), dtoSuffix));
                 handler.put("codecName", dtoName(method.requestMessage(), dtoSuffix) + "Codec");
+                handler.put("jsonCodecName", dtoName(method.requestMessage(), dtoSuffix) + "JsonCodec");
+                handler.put("jsonEnabled", JsonProtocolCodec.DEFAULT_NAME.equals(method.definition().codecName()));
                 handler.put("methodName", method.methodName());
                 handler.put("arguments", dispatcherArguments(method, project.message(method.requestMessage())));
+                handler.put("resultType", method.responseMessage().isBlank() ? "R"
+                        : layout.dtoPackage() + "." + dtoName(method.responseMessage(), dtoSuffix));
                 handlers.add(handler);
             }
             registration.put("handlers", handlers);
@@ -312,6 +336,7 @@ public final class JavaCodegenRenderer {
         Map<String, Object> model = baseModel(layout.dispatcherPackage());
         model.put("imports", List.copyOf(imports));
         model.put("registrations", registrations);
+        model.put("hasJsonHandlers", hasJsonHandlers);
         return model;
     }
 
@@ -384,6 +409,34 @@ public final class JavaCodegenRenderer {
         model.put("readFields", readFields);
         model.put("uncheckedRead", unchecked);
         return model;
+    }
+
+    /** 创建 JSON codec 生成模板模型；只生成委托，不复制 DTO 字段映射。 */
+    private Map<String, Object> jsonCodecModel(
+            final JavaLayout layout, final ProtocolMessage message, final String dtoSuffix) {
+        String messageName = dtoName(message.name(), dtoSuffix);
+        Map<String, Object> model = baseModel(layout.codecPackage());
+        model.put("imports", List.of(
+                "group.zn.zero.protocol.ProtocolDefinition",
+                "group.zn.zero.protocol.codec.JsonProtocolCodec",
+                layout.dtoPackage() + "." + messageName));
+        model.put("messageName", messageName);
+        model.put("codecName", messageName + "JsonCodec");
+        return model;
+    }
+
+    /** 返回被 JSON 协议实际引用的消息，避免普通二进制工程引入 JSON adapter。 */
+    private Set<String> jsonMessages(final CodegenRequest request) {
+        Set<String> result = new java.util.LinkedHashSet<>();
+        for (ProtocolMethod method : request.document().methods()) {
+            if (JsonProtocolCodec.DEFAULT_NAME.equals(method.definition().codecName())) {
+                result.add(method.requestMessage());
+                if (!method.responseMessage().isBlank()) {
+                    result.add(method.responseMessage());
+                }
+            }
+        }
+        return Set.copyOf(result);
     }
 
     private String dispatcherArguments(final ProtocolMethod method, final ProtocolMessage requestMessage) {

@@ -46,17 +46,24 @@
         <module>zero-core</module>
         <module>zero-ownership</module>
         <module>zero-ownership-postgresql</module>
+        <module>zero-ownership-rpc</module>
+        <module>zero-ownership-prototype</module>
+        <module>zero-ownership-nacos</module>
         <module>zero-runtime</module>
         <module>zero-event</module>
         <module>zero-protocol</module>
+        <module>zero-protocol-json</module>
         <module>zero-codegen</module>
         <module>zero-actor</module>
         <module>zero-world</module>
         <module>zero-npc</module>
         <module>zero-ranking</module>
+        <module>zero-social</module>
+        <module>zero-boss</module>
         <module>zero-room</module>
         <module>zero-game</module>
         <module>zero-player</module>
+        <module>zero-game-persistence</module>
         <module>zero-scene</module>
         <module>zero-aoi</module>
         <module>zero-state-sync</module>
@@ -64,19 +71,28 @@
         <module>zero-logic</module>
         <module>zero-security</module>
         <module>zero-net</module>
+        <module>zero-net-probe</module>
         <module>zero-net-kcp</module>
         <module>zero-net-kcp-redis</module>
         <module>zero-runtime-kcp</module>
         <module>zero-rpc-common</module>
         <module>zero-rpc</module>
         <module>zero-rpc-kafka</module>
+        <module>zero-rpc-query</module>
+        <module>zero-outbox-kafka</module>
         <module>zero-data</module>
+        <module>zero-data-json</module>
+        <module>zero-data-json-http</module>
+        <module>zero-auth</module>
+        <module>zero-auth-redis</module>
         <module>zero-data-mongo</module>
+        <module>zero-game-persistence-mongo</module>
         <module>zero-data-redis</module>
         <module>zero-data-postgresql</module>
         <module>zero-cache</module>
         <module>zero-discovery-nacos</module>
         <module>zero-log</module>
+        <module>zero-log-otlp-http</module>
         <module>zero-monitor</module>
         <module>zero-gm</module>
         <module>zero-gm-rest</module>

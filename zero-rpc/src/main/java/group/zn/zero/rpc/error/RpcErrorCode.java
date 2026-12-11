@@ -20,10 +20,19 @@ public enum RpcErrorCode implements ErrorCode {
      */
     REQUEST_TIMEOUT(ErrorCategory.SERVER_CALL, "ZERO-RPC-REQUEST-TIMEOUT", "rpc request timed out"),
 
+    /** 实际工作预算已满；本次未准入，不自动重试。 */
+    OVERLOADED(ErrorCategory.SERVER_CALL, "ZERO-RPC-OVERLOADED", "rpc actual work capacity exceeded"),
+
+    /** 实际工作范围已停止；不接受新调用，不表示旧写入已撤销。 */
+    CLOSED(ErrorCategory.SERVER_CALL, "ZERO-RPC-CLOSED", "rpc actual work scope is closed"),
+
     /**
      * RPC 传输不可用。
      */
     TRANSPORT_UNAVAILABLE(ErrorCategory.SYSTEM, "ZERO-RPC-TRANSPORT-UNAVAILABLE", "rpc transport is unavailable"),
+
+    /** 由实际传输明确分类的暂时发送失败；仍可能已执行，仅显式安全策略可重试。 */
+    TRANSIENT_TRANSPORT_FAILURE(ErrorCategory.SYSTEM, "ZERO-RPC-TRANSIENT-TRANSPORT-FAILURE", "rpc transport temporarily failed"),
 
     /**
      * 找不到 RPC 服务或方法。

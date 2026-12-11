@@ -53,6 +53,7 @@ final class OutputTransaction {
                     OutputFiles.replace(Path.of(mutation.path()), mutation.after());
                 }
                 hook.beforeCommit();
+                verifyWritten(mutations);
                 OutputFiles.replace(journal, new Gson().toJson(new Journal(2, "COMMITTED", mutations)));
                 committed = true;
             } catch (IOException | RuntimeException ex) {
@@ -99,17 +100,21 @@ final class OutputTransaction {
                 throw new IOException("recovery journal changed during inspection");
             }
             if (pending.phase().equals("COMMITTED")) {
-                for (Mutation mutation : pending.mutations()) {
-                    Path path = checkedPath(mutation);
-                    if (!Objects.equals(OutputFiles.read(path), mutation.after())) {
-                        throw new IOException("committed output changed; preserve and inspect: " + path);
-                    }
-                }
+                verifyWritten(pending.mutations());
             } else {
                 restore(pending.mutations());
             }
             Files.delete(journal);
             return true;
+        }
+    }
+
+    private void verifyWritten(final List<Mutation> mutations) throws IOException {
+        for (Mutation mutation : mutations) {
+            Path path = checkedPath(mutation);
+            if (!Objects.equals(OutputFiles.read(path), mutation.after())) {
+                throw new IOException("written output changed; preserve and inspect: " + path);
+            }
         }
     }
 

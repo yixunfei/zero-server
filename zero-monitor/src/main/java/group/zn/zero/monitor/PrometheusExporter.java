@@ -25,10 +25,34 @@ public final class PrometheusExporter {
      */
     public String export(final MetricRegistry registry) {
         MetricRegistry current = Objects.requireNonNull(registry, "registry");
+        return export(current.definitions(), current.samples(), true);
+    }
+
+    /**
+     * 导出当前帧，不附显式 timestamp；family 的 HELP/TYPE 与样本连续输出。
+     * @param definitions 不可为空的定义快照，最多64项；本方法不修改输入。
+     * @param samples 当前样本快照，最多64项；调用方负责原子获取和新鲜度。
+     * @return 有序文本，UTF-8最多64KiB，线程安全；无外部IO或状态修改。
+     * @throws group.zn.zero.core.error.ZeroException schema非法或超预算。
+     * @throws NullPointerException 输入为空。
+     */
+    public String exportCurrent(final List<MetricDefinition> definitions, final List<MetricSample> samples) {
+        if (definitions.size() > 64 || samples.size() > 64) {
+            throw MetricContract.failure(MonitorErrorCode.EXPORT_FAILED, "monitor series budget exceeded", null);
+        }
+        String result = export(List.copyOf(definitions), List.copyOf(samples), false);
+        if (result.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) {
+            throw MetricContract.failure(MonitorErrorCode.EXPORT_FAILED, "monitor response budget exceeded", null);
+        }
+        return result;
+    }
+
+    private String export(final List<MetricDefinition> definitions, final List<MetricSample> samples,
+            final boolean timestamps) {
         StringBuilder builder = new StringBuilder();
         Map<String, MetricDefinition> defined = new LinkedHashMap<>();
         Map<SeriesKey, MetricSample> latest = new LinkedHashMap<>();
-        for (MetricDefinition definition : current.definitions()) {
+        for (MetricDefinition definition : definitions) {
             if (definition == null) {
                 throw MetricContract.failure(
                         MonitorErrorCode.METRIC_DEFINITION_INVALID,
@@ -45,9 +69,8 @@ public final class PrometheusExporter {
                 }
                 continue;
             }
-            appendDefinition(builder, definition);
         }
-        for (MetricSample sample : current.samples()) {
+        for (MetricSample sample : samples) {
             if (sample == null) {
                 throw MetricContract.failure(
                         MonitorErrorCode.METRIC_SAMPLE_INVALID,
@@ -69,9 +92,11 @@ public final class PrometheusExporter {
                 latest.put(key, sample);
             }
         }
-        for (MetricSample sample : latest.values()) {
-            MetricDefinition definition = defined.get(sample.name());
-            appendSample(builder, definition, sample);
+        for (MetricDefinition definition : defined.values()) {
+            appendDefinition(builder, definition);
+            for (MetricSample sample : latest.values()) {
+                if (sample.name().equals(definition.name())) { appendSample(builder, definition, sample, timestamps); }
+            }
         }
         return builder.toString();
     }
@@ -90,11 +115,11 @@ public final class PrometheusExporter {
     private void appendSample(
             final StringBuilder builder,
             final MetricDefinition definition,
-            final MetricSample sample) {
+            final MetricSample sample, final boolean timestamps) {
         builder.append(sample.name());
         appendLabels(builder, definition.labelNames(), sample.labels());
-        builder.append(' ').append(formatValue(sample.value())).append(' ');
-        builder.append(epochMillis(sample));
+        builder.append(' ').append(formatValue(sample.value()));
+        if (timestamps) { builder.append(' ').append(epochMillis(sample)); }
         builder.append('\n');
     }
 

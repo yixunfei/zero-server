@@ -257,6 +257,9 @@ public final class ZeroDataEntityCodec<ID, T extends VersionedEntity<ID>> {
         if (!metadata.collection().equals(envelope.collection())) {
             throw ZeroException.of(DataErrorCode.READ_FAILED, "data collection mismatch", null);
         }
+        if (codecVersion != envelope.codecVersion()) {
+            throw ZeroException.of(DataErrorCode.READ_FAILED, "data codec version mismatch", null);
+        }
         if (metadata.schemaVersion() != envelope.schemaVersion()) {
             throw ZeroException.of(DataErrorCode.READ_FAILED, "data schema version mismatch", null);
         }

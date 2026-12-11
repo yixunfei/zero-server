@@ -62,6 +62,7 @@ public final class ZeroArchitectureGuard {
             "zero-runtime-kcp",
             "zero-event",
             "zero-protocol",
+            "zero-protocol-json",
             "zero-codegen",
             "zero-actor",
             "zero-ownership",
@@ -69,6 +70,8 @@ public final class ZeroArchitectureGuard {
             "zero-world",
             "zero-npc",
             "zero-ranking",
+            "zero-social",
+            "zero-boss",
             "zero-room",
             "zero-game",
             "zero-player",
@@ -85,29 +88,35 @@ public final class ZeroArchitectureGuard {
             "zero-rpc",
             "zero-rpc-kafka",
             "zero-data",
-            "zero-data-mongo",
+            "zero-data-mongo", "zero-game-persistence-mongo",
             "zero-data-redis",
             "zero-data-postgresql",
             "zero-cache",
             "zero-discovery-nacos",
             "zero-log",
+            "zero-log-otlp-http",
             "zero-monitor",
             "zero-gm",
             "zero-gm-rest",
             "zero-hot-update",
             "zero-server-starter",
+            "zero-auth", "zero-auth-redis", "zero-data-json", "zero-data-json-http",
+            "zero-game-persistence", "zero-net-probe", "zero-outbox-kafka",
+            "zero-ownership-rpc", "zero-ownership-prototype", "zero-ownership-nacos", "zero-rpc-query",
             "zero-server-starter-production");
 
     /**
      * starter 默认运行时不允许以 compile/runtime 方式强依赖的真实 Adapter 模块。
      */
     private static final Set<String> REAL_ADAPTER_MODULES = Set.of(
+            "zero-log-otlp-http",
             "zero-net-kcp-redis",
             "zero-net-kcp",
             "zero-rpc-kafka",
-            "zero-data-mongo",
+            "zero-data-mongo", "zero-game-persistence-mongo",
             "zero-data-redis",
             "zero-data-postgresql",
+            "zero-outbox-kafka", "zero-auth-redis", "zero-ownership-postgresql", "zero-ownership-nacos",
             "zero-discovery-nacos");
 
     /**
@@ -198,6 +207,7 @@ public final class ZeroArchitectureGuard {
             "zero-rpc-kafka",
             "zero-discovery-nacos",
             "zero-benchmarks",
+            "zero-log-otlp-http",
             "LogAppender",
             "LogSink",
             "Kafka",
@@ -245,6 +255,8 @@ public final class ZeroArchitectureGuard {
         List<String> rootModules = readRootModules(report);
         List<ProfileModules> rootProfiles = readRootProfiles(report);
         checkRootModules(report, rootModules);
+        checkBomCoverage(report, rootModules);
+        checkModuleAccessCards(report, rootModules, rootProfiles);
         checkModulePoms(report);
         checkZeroCoreBoundary(report);
         checkRuntimeBoundary(report);
@@ -335,6 +347,54 @@ public final class ZeroArchitectureGuard {
             report.warn("root-modules-extra", "Extra zero-* modules are not covered by guard rules yet: "
                     + String.join(", ", extras));
         }
+    }
+
+    /** 消费者导入 BOM 后应能直接声明默认 Reactor 中的框架 JAR。 */
+    private static void checkBomCoverage(final GuardReport report, final List<String> rootModules) {
+        Path pom = Path.of("zero-bom", "pom.xml");
+        Set<String> managed = new HashSet<>();
+        List<String> missing = new ArrayList<>();
+        try {
+            Element management = firstDirectChild(parseXml(pom).getDocumentElement(), "dependencyManagement");
+            Element dependencies = management == null ? null : firstDirectChild(management, "dependencies");
+            if (dependencies != null) {
+                for (Element dep : directChildren(dependencies, "dependency")) {
+                    if ("group.zn.zero".equals(directChildText(dep, "groupId"))
+                            && !directChildText(dep, "version").isBlank()
+                            && Set.of("", "jar").contains(directChildText(dep, "type"))
+                            && directChildText(dep, "classifier").isEmpty()) {
+                        managed.add(directChildText(dep, "artifactId"));
+                    }
+                }
+            }
+            for (String module : rootModules) {
+                Element project = parseXml(Path.of(module, "pom.xml")).getDocumentElement();
+                String artifact = directChildText(project, "artifactId");
+                if (Set.of("", "jar").contains(directChildText(project, "packaging")) && !managed.contains(artifact)) {
+                    missing.add(artifact);
+                }
+            }
+        } catch (ParserConfigurationException | SAXException | IOException ex) {
+            report.fail("bom-coverage", "Cannot read Maven model: " + ex.getMessage());
+            return;
+        }
+        if (missing.isEmpty()) report.pass("bom-coverage", "All default framework JARs have managed versions.");
+        else report.fail("bom-coverage", "Missing managed JAR versions: " + String.join(", ", missing));
+    }
+
+    /** 默认与可选模块都应有能从公共索引找到的接入卡。 */
+    private static void checkModuleAccessCards(final GuardReport report, final List<String> rootModules,
+            final List<ProfileModules> profiles) throws IOException {
+        Set<String> modules = new HashSet<>(rootModules);
+        for (ProfileModules profile : profiles) modules.addAll(profile.modules());
+        Path cards = Path.of("examples", "module-access");
+        Path indexFile = cards.resolve("README.md");
+        String index = Files.isRegularFile(indexFile) ? Files.readString(indexFile) : "";
+        List<String> missing = modules.stream().sorted()
+                .filter(module -> !Files.isRegularFile(cards.resolve(module + ".md"))
+                        || !index.contains("](" + module + ".md)")).toList();
+        if (missing.isEmpty()) report.pass("module-access", "Indexed access cards cover " + modules.size() + " modules.");
+        else report.fail("module-access", "Missing or unindexed module access cards: " + String.join(", ", missing));
     }
 
     private static void checkModulePoms(final GuardReport report) {
@@ -543,11 +603,13 @@ public final class ZeroArchitectureGuard {
 
     private static void checkObservabilityDependencyBoundary(final GuardReport report) throws IOException {
         List<String> violations = new ArrayList<>();
-        collectForbiddenDependencies(report, violations, "zero-core", Set.of("zero-log", "zero-monitor"));
-        collectForbiddenDependencies(report, violations, "zero-net", Set.of("zero-log", "zero-monitor"));
-        collectForbiddenDependencies(report, violations, "zero-monitor", Set.of("zero-log"));
+        var concrete = "zero-log-otlp-http";
+        collectForbiddenDependencies(report, violations, "zero-core", Set.of("zero-log", "zero-monitor", concrete));
+        collectForbiddenDependencies(report, violations, "zero-net", Set.of("zero-log", "zero-monitor", concrete));
+        collectForbiddenDependencies(report, violations, "zero-monitor", Set.of("zero-log", concrete));
+        collectForbiddenDependencies(report, violations, "zero-log", Set.of(concrete));
         if (violations.isEmpty()) {
-            report.pass("observability-dependencies", "core, net and monitor keep observability dependency direction.");
+            report.pass("observability-dependencies", "core, net, monitor and log keep observability dependency direction.");
         } else {
             report.fail("observability-dependencies", "Forbidden observability dependencies: "
                     + String.join("; ", violations));

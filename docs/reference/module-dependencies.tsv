@@ -1,7 +1,11 @@
-# Reviewed repository modules and actual inherited/profile dependency edges. See dependency-guard-contract.zh-CN.md.
 edge	zero-actor/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-actor/pom.xml#default
 edge	zero-actor/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-aoi/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-auth-redis/pom.xml	group.zn.zero:zero-auth:0.1.2-SNAPSHOT	compile	false	jar		zero-auth-redis/pom.xml#default
+edge	zero-auth-redis/pom.xml	group.zn.zero:zero-data-redis:0.1.2-SNAPSHOT	compile	false	jar		zero-auth-redis/pom.xml#default
+edge	zero-auth-redis/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-auth/pom.xml	group.zn.zero:zero-data:0.1.2-SNAPSHOT	compile	false	jar		zero-auth/pom.xml#default
+edge	zero-auth/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-benchmarks/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-benchmarks/pom.xml#default
 edge	zero-benchmarks/pom.xml	group.zn.zero:zero-aoi:0.1.2-SNAPSHOT	compile	false	jar		zero-benchmarks/pom.xml#default
 edge	zero-benchmarks/pom.xml	group.zn.zero:zero-cache:0.1.2-SNAPSHOT	compile	false	jar		zero-benchmarks/pom.xml#default
@@ -16,14 +20,26 @@ edge	zero-benchmarks/pom.xml	group.zn.zero:zero-scene:0.1.2-SNAPSHOT	compile	fal
 edge	zero-benchmarks/pom.xml	group.zn.zero:zero-server-starter-production:0.1.2-SNAPSHOT	compile	false	jar		zero-benchmarks/pom.xml#default
 edge	zero-benchmarks/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-benchmarks/pom.xml	org.openjdk.jmh:jmh-core:1.37	compile	false	jar		zero-benchmarks/pom.xml#default
+edge	zero-boss/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-boss/pom.xml#default
+edge	zero-boss/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-cache/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-cache/pom.xml#default
 edge	zero-cache/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-codegen/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-codegen/pom.xml#default
+edge	zero-codegen/pom.xml	group.zn.zero:zero-protocol-json:0.1.2-SNAPSHOT	compile	false	jar		zero-codegen/pom.xml#default
 edge	zero-codegen/pom.xml	group.zn.zero:zero-protocol:0.1.2-SNAPSHOT	compile	false	jar		zero-codegen/pom.xml#default
 edge	zero-codegen/pom.xml	group.zn.zero:zero-runtime:0.1.2-SNAPSHOT	compile	false	jar		zero-codegen/pom.xml#default
 edge	zero-codegen/pom.xml	org.freemarker:freemarker:2.3.34	compile	false	jar		zero-codegen/pom.xml#default
 edge	zero-codegen/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-core/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-data-json-http/pom.xml	group.zn.zero:zero-data-json:0.1.2-SNAPSHOT	compile	false	jar		zero-data-json-http/pom.xml#default
+edge	zero-data-json-http/pom.xml	group.zn.zero:zero-net:0.1.2-SNAPSHOT	compile	false	jar		zero-data-json-http/pom.xml#default
+edge	zero-data-json-http/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	test	false	jar		zero-data-json-http/pom.xml#default
+edge	zero-data-json-http/pom.xml	group.zn.zero:zero-security:0.1.2-SNAPSHOT	compile	false	jar		zero-data-json-http/pom.xml#default
+edge	zero-data-json-http/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-data-json/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-data-json/pom.xml#default
+edge	zero-data-json/pom.xml	group.zn.zero:zero-data:0.1.2-SNAPSHOT	compile	false	jar		zero-data-json/pom.xml#default
+edge	zero-data-json/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-data-mongo/pom.xml	group.zn.zero:zero-data-json:0.1.2-SNAPSHOT	compile	false	jar		zero-data-mongo/pom.xml#default
 edge	zero-data-mongo/pom.xml	group.zn.zero:zero-data:0.1.2-SNAPSHOT	compile	false	jar		zero-data-mongo/pom.xml#default
 edge	zero-data-mongo/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-data-mongo/pom.xml	org.mongodb:mongodb-driver-sync:5.9.2	compile	false	jar		zero-data-mongo/pom.xml#default
@@ -49,8 +65,17 @@ edge	zero-event/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar
 edge	zero-event/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-frame-sync/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-frame-sync/pom.xml#default
 edge	zero-frame-sync/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-game-persistence-mongo/pom.xml	group.zn.zero:zero-data-mongo:0.1.2-SNAPSHOT	test	false	jar		zero-game-persistence-mongo/pom.xml#default
+edge	zero-game-persistence-mongo/pom.xml	group.zn.zero:zero-game-persistence:0.1.2-SNAPSHOT	compile	false	jar		zero-game-persistence-mongo/pom.xml#default
+edge	zero-game-persistence-mongo/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-game-persistence-mongo/pom.xml	org.mongodb:mongodb-driver-sync:5.9.2	compile	false	jar		zero-game-persistence-mongo/pom.xml#default
+edge	zero-game-persistence/pom.xml	group.zn.zero:zero-player:0.1.2-SNAPSHOT	compile	false	jar		zero-game-persistence/pom.xml#default
+edge	zero-game-persistence/pom.xml	group.zn.zero:zero-room:0.1.2-SNAPSHOT	compile	false	jar		zero-game-persistence/pom.xml#default
+edge	zero-game-persistence/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-game/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-game/pom.xml#default
 edge	zero-game/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-game/pom.xml#default
+edge	zero-game/pom.xml	group.zn.zero:zero-rpc:0.1.2-SNAPSHOT	compile	false	jar		zero-game/pom.xml#default
+edge	zero-game/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	test	false	jar		zero-game/pom.xml#default
 edge	zero-game/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-gm-rest/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-gm-rest/pom.xml#default
 edge	zero-gm-rest/pom.xml	group.zn.zero:zero-gm:0.1.2-SNAPSHOT	compile	false	jar		zero-gm-rest/pom.xml#default
@@ -63,6 +88,9 @@ edge	zero-hot-update/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	fals
 edge	zero-hot-update/pom.xml	group.zn.zero:zero-log:0.1.2-SNAPSHOT	compile	false	jar		zero-hot-update/pom.xml#default
 edge	zero-hot-update/pom.xml	org.apache.commons:commons-csv:1.14.1	compile	false	jar		zero-hot-update/pom.xml#default
 edge	zero-hot-update/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-log-otlp-http/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-log-otlp-http/pom.xml#default
+edge	zero-log-otlp-http/pom.xml	group.zn.zero:zero-log:0.1.2-SNAPSHOT	compile	false	jar		zero-log-otlp-http/pom.xml#default
+edge	zero-log-otlp-http/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-log/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-log/pom.xml#default
 edge	zero-log/pom.xml	group.zn.zero:zero-monitor:0.1.2-SNAPSHOT	compile	false	jar		zero-log/pom.xml#default
 edge	zero-log/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
@@ -85,6 +113,13 @@ edge	zero-net-kcp/pom.xml	group.zn.zero:zero-net:0.1.2-SNAPSHOT	compile	false	ja
 edge	zero-net-kcp/pom.xml	org.bouncycastle:bcpkix-jdk18on:1.80	test	false	jar		zero-net-kcp/pom.xml#default
 edge	zero-net-kcp/pom.xml	org.bouncycastle:bcprov-jdk18on:1.80	test	false	jar		zero-net-kcp/pom.xml#default
 edge	zero-net-kcp/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-net-probe/pom.xml	group.zn.zero:zero-net-kcp:0.1.2-SNAPSHOT	compile	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	group.zn.zero:zero-net:0.1.2-SNAPSHOT	compile	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	group.zn.zero:zero-protocol-json:0.1.2-SNAPSHOT	compile	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	test	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	org.bouncycastle:bcpkix-jdk18on:1.80	test	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	org.bouncycastle:bcprov-jdk18on:1.80	test	false	jar		zero-net-probe/pom.xml#default
+edge	zero-net-probe/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-net/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-net/pom.xml#default
 edge	zero-net/pom.xml	group.zn.zero:zero-event:0.1.2-SNAPSHOT	compile	false	jar		zero-net/pom.xml#default
 edge	zero-net/pom.xml	group.zn.zero:zero-protocol:0.1.2-SNAPSHOT	compile	false	jar		zero-net/pom.xml#default
@@ -101,9 +136,29 @@ edge	zero-net/pom.xml	org.bouncycastle:bcprov-jdk18on:1.80	test	false	jar		zero-
 edge	zero-net/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-npc/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-npc/pom.xml#default
 edge	zero-npc/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	group.zn.zero:zero-data-mongo:0.1.2-SNAPSHOT	test	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	group.zn.zero:zero-game-persistence-mongo:0.1.2-SNAPSHOT	test	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	group.zn.zero:zero-game-persistence:0.1.2-SNAPSHOT	compile	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	group.zn.zero:zero-log:0.1.2-SNAPSHOT	compile	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	group.zn.zero:zero-monitor:0.1.2-SNAPSHOT	compile	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	org.apache.kafka:kafka-clients:4.2.0	compile	false	jar		zero-outbox-kafka/pom.xml#default
+edge	zero-outbox-kafka/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-ownership-nacos/pom.xml	group.zn.zero:zero-discovery-nacos:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-nacos/pom.xml#default
+edge	zero-ownership-nacos/pom.xml	group.zn.zero:zero-ownership-prototype:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-nacos/pom.xml#default
+edge	zero-ownership-nacos/pom.xml	group.zn.zero:zero-rpc-discovery:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-nacos/pom.xml#default
+edge	zero-ownership-nacos/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-ownership-postgresql/pom.xml	group.zn.zero:zero-ownership:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-postgresql/pom.xml#default
 edge	zero-ownership-postgresql/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-ownership-postgresql/pom.xml	org.postgresql:postgresql:42.7.13	compile	false	jar		zero-ownership-postgresql/pom.xml#default
+edge	zero-ownership-prototype/pom.xml	group.zn.zero:zero-ownership-postgresql:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-prototype/pom.xml#default
+edge	zero-ownership-prototype/pom.xml	group.zn.zero:zero-ownership-rpc:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-prototype/pom.xml#default
+edge	zero-ownership-prototype/pom.xml	group.zn.zero:zero-rpc-kafka:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-prototype/pom.xml#default
+edge	zero-ownership-prototype/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-prototype/pom.xml#default
+edge	zero-ownership-prototype/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-ownership-rpc/pom.xml	group.zn.zero:zero-ownership:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-rpc/pom.xml#default
+edge	zero-ownership-rpc/pom.xml	group.zn.zero:zero-rpc:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership-rpc/pom.xml#default
+edge	zero-ownership-rpc/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-ownership/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-ownership/pom.xml#default
 edge	zero-ownership/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-parent/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
@@ -113,6 +168,9 @@ edge	zero-player/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	ja
 edge	zero-player/pom.xml	group.zn.zero:zero-data:0.1.2-SNAPSHOT	compile	false	jar		zero-player/pom.xml#default
 edge	zero-player/pom.xml	group.zn.zero:zero-game:0.1.2-SNAPSHOT	compile	false	jar		zero-player/pom.xml#default
 edge	zero-player/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-protocol-json/pom.xml	com.google.code.gson:gson:2.13.2	compile	false	jar		zero-protocol-json/pom.xml#default
+edge	zero-protocol-json/pom.xml	group.zn.zero:zero-protocol:0.1.2-SNAPSHOT	compile	false	jar		zero-protocol-json/pom.xml#default
+edge	zero-protocol-json/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-protocol/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-protocol/pom.xml#default
 edge	zero-protocol/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-ranking/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-ranking/pom.xml#default
@@ -128,9 +186,14 @@ edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-discovery-nacos:0.1.2-SNAPSHOT	te
 edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-game:0.1.2-SNAPSHOT	test	false	jar		zero-rpc-kafka/pom.xml#default
 edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-rpc-discovery:0.1.2-SNAPSHOT	test	false	jar		zero-rpc-kafka/pom.xml#default
 edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-rpc:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc-kafka/pom.xml#default
+edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	test	false	jar		zero-rpc-kafka/pom.xml#default
 edge	zero-rpc-kafka/pom.xml	group.zn.zero:zero-security:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc-kafka/pom.xml#default
 edge	zero-rpc-kafka/pom.xml	org.apache.kafka:kafka-clients:4.2.0	compile	false	jar		zero-rpc-kafka/pom.xml#default
 edge	zero-rpc-kafka/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-rpc-query/pom.xml	group.zn.zero:zero-log:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc-query/pom.xml#default
+edge	zero-rpc-query/pom.xml	group.zn.zero:zero-rpc-kafka:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc-query/pom.xml#default
+edge	zero-rpc-query/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc-query/pom.xml#default
+edge	zero-rpc-query/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-rpc/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc/pom.xml#default
 edge	zero-rpc/pom.xml	group.zn.zero:zero-protocol:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc/pom.xml#default
 edge	zero-rpc/pom.xml	group.zn.zero:zero-rpc-common:0.1.2-SNAPSHOT	compile	false	jar		zero-rpc/pom.xml#default
@@ -144,6 +207,7 @@ edge	zero-runtime-bootstrap/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	
 edge	zero-runtime-cache/pom.xml	group.zn.zero:zero-cache:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-cache/pom.xml#default
 edge	zero-runtime-cache/pom.xml	group.zn.zero:zero-runtime:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-cache/pom.xml#default
 edge	zero-runtime-cache/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-runtime-data/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-data/pom.xml#default
 edge	zero-runtime-data/pom.xml	group.zn.zero:zero-data:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-data/pom.xml#default
 edge	zero-runtime-data/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-data/pom.xml#default
 edge	zero-runtime-data/pom.xml	group.zn.zero:zero-runtime:0.1.2-SNAPSHOT	compile	false	jar		zero-runtime-data/pom.xml#default
@@ -256,17 +320,24 @@ edge	zero-server-starter/pom.xml	group.zn.zero:zero-runtime-rpc:0.1.2-SNAPSHOT	c
 edge	zero-server-starter/pom.xml	group.zn.zero:zero-runtime:0.1.2-SNAPSHOT	compile	false	jar		zero-server-starter/pom.xml#default
 edge	zero-server-starter/pom.xml	group.zn.zero:zero-scene:0.1.2-SNAPSHOT	compile	false	jar		zero-server-starter/pom.xml#default
 edge	zero-server-starter/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
+edge	zero-social/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	compile	false	jar		zero-social/pom.xml#default
+edge	zero-social/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-state-sync/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 edge	zero-world/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	compile	false	jar		zero-world/pom.xml#default
 edge	zero-world/pom.xml	org.junit.jupiter:junit-jupiter:5.10.3	test	false	jar		zero-parent/pom.xml#default
 module	pom.xml	group.zn.zero:zero-server:0.1.2-SNAPSHOT	root
 module	zero-actor/pom.xml	group.zn.zero:zero-actor:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-aoi/pom.xml	group.zn.zero:zero-aoi:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-auth-redis/pom.xml	group.zn.zero:zero-auth-redis:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-auth/pom.xml	group.zn.zero:zero-auth:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-benchmarks/pom.xml	group.zn.zero:zero-benchmarks:0.1.2-SNAPSHOT	pom.xml#benchmarks,pom.xml#performance-gate
 module	zero-bom/pom.xml	group.zn.zero:zero-bom:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-boss/pom.xml	group.zn.zero:zero-boss:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-cache/pom.xml	group.zn.zero:zero-cache:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-codegen/pom.xml	group.zn.zero:zero-codegen:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-core/pom.xml	group.zn.zero:zero-core:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-data-json-http/pom.xml	group.zn.zero:zero-data-json-http:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-data-json/pom.xml	group.zn.zero:zero-data-json:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-data-mongo/pom.xml	group.zn.zero:zero-data-mongo:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-data-postgresql/pom.xml	group.zn.zero:zero-data-postgresql:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-data-redis/pom.xml	group.zn.zero:zero-data-redis:0.1.2-SNAPSHOT	pom.xml#default
@@ -275,27 +346,37 @@ module	zero-discovery-nacos/pom.xml	group.zn.zero:zero-discovery-nacos:0.1.2-SNA
 module	zero-discovery/pom.xml	group.zn.zero:zero-discovery:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-event/pom.xml	group.zn.zero:zero-event:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-frame-sync/pom.xml	group.zn.zero:zero-frame-sync:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-game-persistence-mongo/pom.xml	group.zn.zero:zero-game-persistence-mongo:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-game-persistence/pom.xml	group.zn.zero:zero-game-persistence:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-game/pom.xml	group.zn.zero:zero-game:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-gm-rest/pom.xml	group.zn.zero:zero-gm-rest:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-gm/pom.xml	group.zn.zero:zero-gm:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-hot-update/pom.xml	group.zn.zero:zero-hot-update:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-log-otlp-http/pom.xml	group.zn.zero:zero-log-otlp-http:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-log/pom.xml	group.zn.zero:zero-log:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-logic/pom.xml	group.zn.zero:zero-logic:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-monitor/pom.xml	group.zn.zero:zero-monitor:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-net-kcp-redis/pom.xml	group.zn.zero:zero-net-kcp-redis:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-net-kcp/pom.xml	group.zn.zero:zero-net-kcp:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-net-probe/pom.xml	group.zn.zero:zero-net-probe:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-net/pom.xml	group.zn.zero:zero-net:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-npc/pom.xml	group.zn.zero:zero-npc:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-outbox-kafka/pom.xml	group.zn.zero:zero-outbox-kafka:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-ownership-nacos/pom.xml	group.zn.zero:zero-ownership-nacos:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-ownership-postgresql/pom.xml	group.zn.zero:zero-ownership-postgresql:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-ownership-prototype/pom.xml	group.zn.zero:zero-ownership-prototype:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-ownership-rpc/pom.xml	group.zn.zero:zero-ownership-rpc:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-ownership/pom.xml	group.zn.zero:zero-ownership:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-parent/pom.xml	group.zn.zero:zero-parent:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-player/pom.xml	group.zn.zero:zero-player:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-protocol-json/pom.xml	group.zn.zero:zero-protocol-json:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-protocol/pom.xml	group.zn.zero:zero-protocol:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-ranking/pom.xml	group.zn.zero:zero-ranking:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-room/pom.xml	group.zn.zero:zero-room:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-rpc-common/pom.xml	group.zn.zero:zero-rpc-common:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-rpc-discovery/pom.xml	group.zn.zero:zero-rpc-discovery:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-rpc-kafka/pom.xml	group.zn.zero:zero-rpc-kafka:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-rpc-query/pom.xml	group.zn.zero:zero-rpc-query:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-rpc/pom.xml	group.zn.zero:zero-rpc:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-runtime-actor/pom.xml	group.zn.zero:zero-runtime-actor:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-runtime-bootstrap/pom.xml	group.zn.zero:zero-runtime-bootstrap:0.1.2-SNAPSHOT	pom.xml#default
@@ -320,5 +401,6 @@ module	zero-scene/pom.xml	group.zn.zero:zero-scene:0.1.2-SNAPSHOT	pom.xml#defaul
 module	zero-security/pom.xml	group.zn.zero:zero-security:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-server-starter-production/pom.xml	group.zn.zero:zero-server-starter-production:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-server-starter/pom.xml	group.zn.zero:zero-server-starter:0.1.2-SNAPSHOT	pom.xml#default
+module	zero-social/pom.xml	group.zn.zero:zero-social:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-state-sync/pom.xml	group.zn.zero:zero-state-sync:0.1.2-SNAPSHOT	pom.xml#default
 module	zero-world/pom.xml	group.zn.zero:zero-world:0.1.2-SNAPSHOT	pom.xml#default

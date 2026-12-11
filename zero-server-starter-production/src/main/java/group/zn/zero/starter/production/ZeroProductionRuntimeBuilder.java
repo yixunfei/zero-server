@@ -24,7 +24,12 @@ import java.util.function.Supplier;
 import java.util.Map;
 import java.util.Objects;
 
-/** Full convenience composition. Individual integrations are also independently installable. */
+/**
+ * Full convenience composition. Individual integrations are also independently installable.
+ *
+ * <p>在 ZeroProductionRuntimeBuilder 提供网络策略、安全链和所选驱动参数后运行诊断。
+ * 启用真实监听与中间件前核对所需凭据和启动预算。</p>
+ */
 public final class ZeroProductionRuntimeBuilder {
     private final String profile;
     private final ZeroConfig config;

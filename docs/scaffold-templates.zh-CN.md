@@ -1,5 +1,9 @@
 # zeroServer 脚手架模板目录
 
+> 2026-10-18 产品方向说明：本页是当前脚手架参数和模板的实现参考。 项目主目标已转向[按游戏需求生成服务端原型](prototype/README.md)，新规格链路尚待实现；现有模板/示例通过不等于任意游戏需求已交付。
+
+如果希望通过问答选择项目名称、业务类型、通信、登录、存储、架构和运维能力，可使用独立的 [交互式项目向导](../tools/prototype-wizard/README.md)。向导的 CLI、REST 和 Flutter 客户端共享同一计划模型；本页的 `NewLocalGame`/`RunLocalPrototype` 仍是底层无 UI 入口。
+
 当前 checkout 支持 `--catalog <file>` 与 `--listComponents`，以及所有生成模板的 `RuntimeAssembly.main` 只读诊断入口；使用方法及升级要求见[配置与目录指南](guides/configuration-and-catalog.zh-CN.md)。
 
 本文用于回答一个更接近业务开发的问题：
@@ -476,5 +480,11 @@ mvn -B -ntp -q -f target/my-runtime/pom.xml exec:java
 脚手架在写入文件前拒绝未知参数、重复参数（包括别名重复）、非法组件、Java 关键字包名及不能形成合法类名的项目名。例如 `123-game` 被拒绝，`game-123` 可生成 `Game123Application`。`--components` 必须准确拼写；不会将拼错的参数静默变成默认选择。
 
 `VerifyGeneratedCompositions` 从代码生成器组件目录读取选择集合，不单独维护另一份组件目录。当前包含五条代表消费路径、十六个单组件选择、两条混合路径及中心—逻辑/分布式组合，共二十五个生成消费者。清单/POM 的结构检查使用 JSON/XML 解析，runtime 模板测试再对照实际 runtime plan 检查所选 provider 与 capability。
+
+## 首建失败与恢复（2026-10-08）
+
+首次创建先完整渲染、再全目标预检，使用与升级相同的工程锁。`--force` 允许非空目录但不覆盖不同内容；正常失败撤销本次新建文件，空目录与锁可能保留且可直接重试。未完成首建日志 `.zero/scaffold/create.json` 通过 `NewLocalGame --outputDir <工程> --rollback` 恢复：PREPARED 撤销新建内容，COMMITTED 只清理元数据。外部编辑导致恢复失败时保留现场。
+
+模板变量单次替换，未知 token 拒绝；zeroVersion 为安全字面量，禁止 XML 字符、换行及 `__`。所有产物在摘要前规范为 LF，旧 CRLF 工程升级应先检查 plan。完整状态与回退步骤见 [B6 迁移说明](migrations/20261008-audit-b6.zh-CN.md)。
 
 生成工程携带 `mvnw`、`mvnw.cmd` 和 `.mvn/wrapper/maven-wrapper.properties`，纳入 ownership manifest 与升级事务。最小项目通过 Runner 的 `--template runtime --components ... --catalog ...` 一次生成、安装所选依赖并验证；自定义单值组件优先使用 `bindings` 简写。

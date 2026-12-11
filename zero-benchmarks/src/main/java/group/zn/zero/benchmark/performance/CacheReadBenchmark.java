@@ -10,7 +10,14 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 
-/** 多线程共享缓存读路径，使用 -t 1/8/32 比较统计竞争。 @author zn */
+/**
+ * 多线程共享缓存读路径，使用 -t 1/8/32 比较统计竞争。
+ *
+ * <p>CacheReadBenchmark 的 hit 和 miss 使用共享缓存。
+ * 在相同 JDK、预热、线程数和 fork 下分别比较两条路径，测试用例计数无法说明读吞吐量。</p>
+ *
+ * @author zn
+ */
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.SECONDS)

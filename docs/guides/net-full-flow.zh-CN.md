@@ -1,8 +1,20 @@
 # zeroServer 网络完整链路说明
 
+需要在同一进程装配TCP/WebSocket业务与JVM监控时，使用[显式组合指南](network-monitor-generation.zh-CN.md)；旧独立网络诊断profile不隐式获得监控监听。
+
 本文档说明阶段 2B 当前从协议生成到网络接入、业务分发和 session 管理的完整链路。该链路用于固定模块边界和使用方式，不代表生产级登录、鉴权、限流或 GM API 已完成。
 
 已有 `local + net` Server 模板（当前新生成工程装配编译受阻）和 `ZeroServerTcpApplication` 生命周期门面，具体命令见[快速上手](../quickstart.zh-CN.md#3-生成并运行业务原型)。下文保留 `zero-logic` 示例与生产生命周期的接线边界。
+
+## 2026-11-06：服务连接准入与初始化
+
+可组合无房间服务的 TCP/WebSocket 入口由同一服务组合根拥有 `NettyConnectionAdmission`。N 为握手前至实际关闭的共享准入数，每个监听器另有一个接入/拒绝临时槽；用户态已接受 channel 最多 N+监听器数，操作系统 backlog 另计。`stopAccepting()` 结束新接入并确认父级交接静止，已有连接随后排空；完整 `termination()` 才证明资源结束。
+
+`NettyInitializationOptions` 从 parent 接受连接起使用单调绝对期限，包含 worker 注册等待，后续字节不续期。旧构造默认10秒 `TRANSPORT_READY`：无TLS的TCP注册就绪、有TLS须握手成功、WebSocket须实际Upgrade。TLS的 `ConnectionListener.onOpen` 在成功握手之后触发。需要自有认证协议时显式选择 `APPLICATION_AUTHENTICATED`，在可信身份与同连接主体校验之后、业务派发之前调用 `ConnectionInitialization.completeInitialization()` 并检查返回值；它不负责验证身份，false 表示已过期/关闭/缺少受管记录，不能继续派发或重启期限。
+
+生成 `ServiceNetwork` 已承担上述认证接线，用户业务无需补内部胶水。`runtime.network.initializationTimeoutMillis` 默认10000毫秒，范围1–300000；项目/服务/运行覆盖的最终值及来源见装配报告。到期请求关闭但不提前释放仍未实际关闭的连接名额；worker与业务执行前重查绝对时刻，迟到调度不能使过期连接重新有效。初始化不等同部分消息读取、响应写出或全请求期限；后几项仍在 plan027 实施。
+
+框架原quality127项包含真实TCP/WS、注册/关闭交汇与TLS回调时序；新仓库外混合工程通过原quality20项及六能力业务、共享容量恢复和再生成保护。证据范围见[本轮迁移](../migrations/20261105-demand-driven-architecture.zh-CN.md)；生成层短期限变化探针仍在补验，框架TLS验收不表示可组合输出已经接入公网TLS。
 
 ## 1. 模块边界
 
@@ -163,3 +175,11 @@ runtime.start();
 ## KCP 场景化接入
 
 通过可选 zero-runtime-kcp 的 KcpRuntime.module 安装，KcpClient 自动建链/心跳，KcpRecovery 显式恢复或回退；控制面下发权威配置而不是手抄参数。[场景与配置指南](kcp-scenarios.zh-CN.md)列出五个预设、预算和业务边界。
+
+## TCP/WebSocket 受管业务入口（2026-10-30）
+
+需要跨连接/传输限制异步业务在途时，用 `BoundedFrameHandler(delegate, runtime.remoteIoExecutor(), 64)` 共享准入。预算覆盖提交前到委托结果实际完成，封装不创建执行器或内部队列；调用方取消结果不会取消业务或释放尚在执行的名额。Netty外层可用直接执行器调用此轻量准入，再由封装切到受管业务域；不要在封装外先无界提交。受管执行器必须不内联。
+
+关闭由组合根先 `handler.close()` 停止准入，再有界等待 `handler.drained()`，最后关闭监听、IO owner与执行域；排空只代表业务完成，不代表响应已送达。超时或中断应继续清理、聚合失败并保留中断。关闭后准入使用 `ZERO-NET-HANDLER-CLOSED`，溢出使用 `ZERO-NET-INBOUND-OVERFLOW`；具体连接如何报告失败由传输契约决定。
+
+生成器的独立TCP/WS业务样例、协议与扩展方式见[生成契约](../prototype/generation-contract.zh-CN.md)和[迁移说明](../migrations/20261030-managed-handler-generation.zh-CN.md)。该loopback样例不替代认证、连接配额、持久状态或公网生产接入。

@@ -17,7 +17,6 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.ssl.SslContext;
 import java.net.InetSocketAddress;
@@ -73,7 +72,22 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
     /** 组合根借用的 IO 资源；为空时每次启动创建独占组。 */
     private final NettyIoResources borrowedResources;
     /** 本次启动独占的监听与连接生命周期。 */
-    private NettyServerResources resources;
+    private volatile NettyServerResources resources;
+    /** 握手前 socket 上限与 TLS 期限。 */
+    private final TcpAdmissionOptions admission;
+    /** 本服务停止的总等待期限，毫秒。 */
+    private final long closeMillis;
+    /** 最近一次启动取得的资源实际终止信号；stop 返回不替代该信号。 */
+    private volatile java.util.concurrent.CompletableFuture<Void> termination =
+            java.util.concurrent.CompletableFuture.completedFuture(null);
+    /** 可选共享准入预算；为空时每次启动创建私有预算。 */
+    private final NettyConnectionAdmission admissionBudget;
+    /** 从 parent 接收到指定终点的绝对初始化期限。 */
+    private final NettyInitializationOptions initialization;
+    /** 首字节起算的部分应用读取期限。 */
+    private final NettyPartialReadOptions partialRead;
+    /** 服务明确共享的写期限/额度，不由listener关闭或重启重置。 */
+    private final NettyOutboundPolicy outboundPolicy;
 
     /**
      * 创建 Netty TCP 服务端。
@@ -153,6 +167,102 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
             final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
             final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
             final SslContext tlsContext, final NettyIoResources ioResources) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, TcpAdmissionOptions.defaults());
+    }
+
+    /** 显式握手前准入；其他参数与借用 IO 构造器一致。无启动副作用，线程安全。
+     * @param admission socket 容量和 TLS 握手期限；不可为空 */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, admission, NettyIoResources.DEFAULT_CLOSE_MILLIS);
+    }
+
+    /**
+     * 显式配置服务关闭期限；其余参数契约与握手准入构造器一致，构造不取得资源。
+     * @param closeMillis 监听、子连接和自有 IO 组的单次停止总等待期限，1..300000 毫秒。
+     *        借用组仍由调用方关闭，其期限由 NettyIoResources.open 配置。
+     * @throws IllegalArgumentException 期限越界或配置类型不是 TCP。
+     * @throws NullPointerException 必填参数为空。
+     */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission,
+            final long closeMillis) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, admission, closeMillis, null);
+    }
+
+    /**
+     * 借用同一服务的共享流连接预算；构造不取得资源，其他参数同关闭期限构造器。
+     * @param admissionBudget 可选共享预算；容量必须等于 admission.maxConnections，null 使用私有预算。
+     * @throws IllegalArgumentException 两处容量不一致或其他配置非法；在取得资源前拒绝。
+     */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission,
+            final long closeMillis, final NettyConnectionAdmission admissionBudget) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, admission, closeMillis, admissionBudget, NettyInitializationOptions.defaults());
+    }
+
+    /**
+     * 配置 accept 起的初始化期限；其他参数与共享准入构造器一致，构造不取得资源。
+     * @param initialization 绝对期限与终点；应用认证模式必须由可信层显式确认后才能派发业务。
+     * @throws NullPointerException 必填参数为空。
+     * @throws IllegalArgumentException 配置非法；在取得 IO/端口之前拒绝。
+     */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission,
+            final long closeMillis, final NettyConnectionAdmission admissionBudget,
+            final NettyInitializationOptions initialization) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, admission, closeMillis, admissionBudget, initialization, NettyPartialReadOptions.defaults());
+    }
+
+    /**
+     * 显式配置部分应用帧读取期限；其余契约与初始化构造器相同，构造不取得资源。
+     * @param partialRead 从首字节起算；后续进展不续期，完整帧后的业务/写出不计入。
+     * @throws NullPointerException 必填参数为空。
+     * @throws IllegalArgumentException 配置非法，在取得资源前拒绝。
+     */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission,
+            final long closeMillis, final NettyConnectionAdmission admissionBudget,
+            final NettyInitializationOptions initialization, final NettyPartialReadOptions partialRead) {
+        this(options, frameCodec, frameHandler, connectionListener, handlerExecutor, productionLifecycle,
+                tlsContext, ioResources, admission, closeMillis, admissionBudget, initialization, partialRead,
+                new NettyOutboundPolicy(java.time.Duration.ofSeconds(10), options.tuning().maxPendingBytesTotal()));
+    }
+
+    /**
+     * 显式借用服务出站额度，允许TCP/WS共用；其余契约与部分读取构造器相同。
+     * @param outboundPolicy 写期限及总额度；不取得线程，关闭listener不重置计数，未结束写继续占额。
+     * @throws NullPointerException 必填参数为空。
+     * @throws IllegalArgumentException 策略与options总额度不一致或其他配置非法；取得IO前拒绝。
+     */
+    public NettyTcpServer(final ServerOptions options, final ProtocolFrameCodec frameCodec,
+            final ServerFrameHandler frameHandler, final ConnectionListener connectionListener,
+            final Executor handlerExecutor, final ProductionNetworkLifecycle productionLifecycle,
+            final SslContext tlsContext, final NettyIoResources ioResources, final TcpAdmissionOptions admission,
+            final long closeMillis, final NettyConnectionAdmission admissionBudget,
+            final NettyInitializationOptions initialization, final NettyPartialReadOptions partialRead,
+            final NettyOutboundPolicy outboundPolicy) {
+        NettyIoResources.validateCloseMillis(closeMillis);
+        this.outboundPolicy = Objects.requireNonNull(outboundPolicy, "outboundPolicy");
+        outboundPolicy.validate(Objects.requireNonNull(options, "options"));
+        this.initialization = Objects.requireNonNull(initialization, "initialization");
+        this.partialRead = Objects.requireNonNull(partialRead, "partialRead");
+        this.closeMillis = closeMillis;
         this.options = Objects.requireNonNull(options, "options");
         if (options.serverType() != ServerType.TCP) throw new IllegalArgumentException("TCP options required");
         this.frameCodec = Objects.requireNonNull(frameCodec, "frameCodec");
@@ -162,6 +272,11 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
         this.productionLifecycle = productionLifecycle;
         this.tlsContext = tlsContext;
         this.borrowedResources = ioResources;
+        this.admission = Objects.requireNonNull(admission, "admission");
+        if (admissionBudget != null && admissionBudget.maxConnections() != admission.maxConnections()) {
+            throw new IllegalArgumentException("shared connection capacity must match TCP admission options");
+        }
+        this.admissionBudget = admissionBudget;
     }
 
     /**
@@ -216,6 +331,44 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
         return Optional.ofNullable(productionLifecycle);
     }
 
+    /** @return 不可变有效关闭期限，毫秒；线程安全。 */
+    public long closeMillis() { return closeMillis; }
+
+    /**
+     * 最近一次启动取得的连接和自有组实际终止信号；未启动时已完成，借用组不在其中。
+     * IO 线程调用 stop 仅发起关闭，应观察该信号；取消返回的副本不取消实际清理。
+     * @return 独立完成信号，线程安全；关闭失败保留异常。
+     */
+    public java.util.concurrent.CompletionStage<Void> termination() { return termination.copy(); }
+
+    /**
+     * 非阻塞停止本监听器接入，保留已有连接供业务排空；不关闭借用 IO 或其他 listener。
+     * @return parent 真关闭并越过 accept 屏障的独立信号；不代表 children 已终止，取消副本不取消清理。
+     */
+    public java.util.concurrent.CompletionStage<Void> stopAccepting() {
+        NettyServerResources current = resources;
+        return current == null ? java.util.concurrent.CompletableFuture.completedFuture(null) : current.stopAccepting();
+    }
+
+    /** 停止接入和新应用帧，等待已接纳帧处理及响应写入结束；不关闭已有连接。
+     * @return 独立排空信号，取消不影响实际请求。线程安全，重复调用不重开准入。
+     */
+    public java.util.concurrent.CompletionStage<Void> drainRequests() {
+        NettyServerResources current = resources;
+        return current == null ? java.util.concurrent.CompletableFuture.completedFuture(null) : current.drainRequests();
+    }
+
+    /** 旧资源未收敛不能覆盖 owner；正常 RUNNING/STARTING 重复启动仍幂等。 */
+    @Override protected void beforeStartRequest() {
+        if (state() != group.zn.zero.core.lifecycle.LifecycleState.RUNNING
+                && state() != group.zn.zero.core.lifecycle.LifecycleState.STARTING && resources != null) {
+            var previous = resources.termination();
+            if (!previous.isDone() || previous.isCompletedExceptionally()) {
+                throw ZeroException.of(NetErrorCode.INVALID_LIFECYCLE_STATE, "previous network resources have not terminated successfully", null);
+            }
+        }
+    }
+
     /**
      * 启动 Netty TCP 服务。
      *
@@ -224,13 +377,17 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
     @Override
     protected void doStart() {
         try {
-            NettyServerResources current = new NettyServerResources(options, borrowedResources);
+            var budget = admissionBudget == null ? new NettyConnectionAdmission(admission.maxConnections(), 1) : admissionBudget;
+            NettyServerResources current = new NettyServerResources(options, borrowedResources, closeMillis, budget);
             resources = current;
-            OutboundBudget outbound = new OutboundBudget(options.tuning().maxPendingBytesTotal());
+            termination = current.termination();
             ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(current.io().boss(), current.io().workers())
                     .channel(NettyTransportFactory.serverChannel(options.tuning().transport()))
+                    .option(ChannelOption.AUTO_READ, false)
+                    .option(ChannelOption.MAX_MESSAGES_PER_READ, 1)
                     .option(ChannelOption.SO_BACKLOG, options.tuning().backlog())
+                    .handler(current.acceptGate(initialization))
                     .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new io.netty.channel.WriteBufferWaterMark(
                             options.tuning().writeLowWaterMark(), options.tuning().writeHighWaterMark()))
                     .childOption(ChannelOption.TCP_NODELAY, true)
@@ -238,21 +395,18 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override
                         protected void initChannel(final SocketChannel channel) {
-                            current.track(channel);
+                            if (!NettyAcceptedChannel.initialize(channel)) return;
                             if (tlsContext != null) {
-                                channel.pipeline().addLast("ssl", tlsContext.newHandler(channel.alloc()));
+                                var ssl = tlsContext.newHandler(channel.alloc());
+                                ssl.setHandshakeTimeoutMillis(admission.tlsHandshakeTimeout().toMillis());
+                                channel.pipeline().addLast("ssl", ssl);
                             }
                             if (options.tuning().flushConsolidationLimit() > 0) {
                                 channel.pipeline().addLast("flushConsolidation", new io.netty.handler.flush.FlushConsolidationHandler(
                                         options.tuning().flushConsolidationLimit(), true));
                             }
                             channel.pipeline()
-                                    .addLast("lengthDecoder", new LengthFieldBasedFrameDecoder(
-                                            options.maxFrameLength(),
-                                            0,
-                                            4,
-                                            0,
-                                            4))
+                                    .addLast("lengthDecoder", new NettyLengthFrameDecoder(options.maxFrameLength(), partialRead))
                                     .addLast("frameDecoder", new NettyProtocolFrameDecoder(frameCodec))
                                     .addLast("lengthEncoder", new LengthFieldPrepender(4))
                                     .addLast("frameEncoder", new NettyProtocolFrameEncoder(frameCodec, options.maxFrameLength() - 4))
@@ -260,7 +414,7 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
                                             frameHandler,
                                             connectionListener,
                                             handlerExecutor,
-                                            productionLifecycle, options, frameCodec, outbound));
+                                            productionLifecycle, options, frameCodec, outboundPolicy));
                         }
                     });
             Channel serverChannel = current.bind(bootstrap.bind(options.host(), options.port()));
@@ -292,8 +446,8 @@ public final class NettyTcpServer extends AbstractLifecycle implements IServer {
     private void shutdownGroups() {
         if (resources != null) {
             NettyServerResources current = resources;
-            resources = null;
             current.close();
+            if (current.termination().isDone() && !current.termination().isCompletedExceptionally()) resources = null;
         }
     }
 

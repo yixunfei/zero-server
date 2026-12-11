@@ -21,6 +21,9 @@ import java.util.concurrent.TimeUnit;
 /**
  * MongoDB 数据适配器。
  *
+ * <p>在组合根按启动预算创建 MongoClient，用目标数据库及 IO 执行器构造 repositoryFactory。
+ * 不同数据域的集合应在装配时确定，仓库与客户端要按依赖顺序关闭。</p>
+ *
  * @author zn
  */
 public final class MongoDataAdapter extends AbstractRepositoryAdapter {
@@ -135,6 +138,45 @@ public final class MongoDataAdapter extends AbstractRepositoryAdapter {
      */
     public MongoClient createClient(final MongoDriverSettings settings, final Duration timeout) {
         return MongoClients.create(createClientSettings(settings, timeout));
+    }
+
+    /**
+     * 为有界业务入口创建独占 client；调用方在停止准入及排空业务后关闭。
+     *
+     * <p>池预算按每个 Mongo 服务端计算，最多两个并行建连；不预热连接。操作总期限同时约束
+     * 选择、等待连接与 IO，各原生阶段也有相同上限。驱动监控连接独立于业务池预算。
+     * 禁止驱动自动重试读写，保留 URI 的认证、TLS、拓扑及确认写策略，拒绝不确认写。
+     * 等待者数量由调用方的在途预算约束；本方法仅限制每个等待者的时间。
+     *
+     * @param settings 显式连接配置；不可为空，不记录原值
+     * @param timeout 单次操作及原生阶段期限；正数，最小一毫秒
+     * @param maxConnections 每服务端业务池上限，必须为 1..1024
+     * @return 线程安全 client；调用方独占关闭责任，不在构造成功时保证已通信
+     * @throws IllegalArgumentException 参数、URI 或确认写策略无效；不回显秘密
+     */
+    public MongoClient createBoundedClient(final MongoDriverSettings settings,
+            final Duration timeout, final int maxConnections) {
+        return MongoClients.create(createBoundedClientSettings(settings, timeout, maxConnections));
+    }
+
+    /** 纯构建配置；先校验再取资源，供同包契约测试核对预算与 URI 优先级。 */
+    MongoClientSettings createBoundedClientSettings(final MongoDriverSettings settings,
+            final Duration timeout, final int maxConnections) {
+        if (maxConnections < 1 || maxConnections > 1024) {
+            throw new IllegalArgumentException("maxConnections must be 1..1024");
+        }
+        MongoClientSettings base = createClientSettings(settings, timeout);
+        if (!base.getWriteConcern().isAcknowledged()) {
+            throw new IllegalArgumentException("acknowledged MongoDB writes are required");
+        }
+        int timeoutMillis = nativeTimeoutMillis(timeout);
+        return MongoClientSettings.builder(base)
+                .retryReads(false).retryWrites(false)
+                .timeout(timeoutMillis, TimeUnit.MILLISECONDS)
+                .applyToConnectionPoolSettings(builder -> builder
+                        .minSize(0).maxSize(maxConnections).maxConnecting(Math.min(2, maxConnections))
+                        .maxWaitTime(timeoutMillis, TimeUnit.MILLISECONDS))
+                .build();
     }
 
     /**
