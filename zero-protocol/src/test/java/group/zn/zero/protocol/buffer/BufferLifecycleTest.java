@@ -3,7 +3,7 @@ package group.zn.zero.protocol.buffer;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
@@ -15,7 +15,7 @@ class BufferLifecycleTest {
     /** native 扩容保留数据，双向重叠复制正确，close 幂等且借用切片失效。 */
     @Test
     void nativeGrowthCopyAndCloseRespectOwnership() {
-        assumeTrue(ZeroBuffers.nativeMemoryAvailable());
+        assertTrue(ZeroBuffers.nativeMemoryAvailable());
         var buffer = new NativeMemoryZeroBuffer(8);
         try {
             byte[] expected = {1, 2, 3, 4, 5, 6, 7, 8};

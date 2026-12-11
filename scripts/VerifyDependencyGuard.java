@@ -63,6 +63,10 @@ public final class VerifyDependencyGuard {
                 dependency("group.zn.zero", "zero-auth-redis", "compile", false)), "local starter adapter boundary");
         rejected("local-starter-owner-nacos", path -> addDependency(path, "zero-server-starter",
                 dependency("group.zn.zero", "zero-ownership-nacos", "compile", false)), "local starter adapter boundary");
+        rejected("mandatory-native-buffer", path -> {
+            Path protocol = path.resolve("zero-protocol/pom.xml");
+            Files.writeString(protocol, Files.readString(protocol).replace("<optional>true</optional>", "<optional>false</optional>"));
+        }, "foundation boundary");
         rejected("profile-jedis", path -> append(path, "zero-core", profile(dependency("redis.clients", "jedis", "compile", false))), "foundation boundary");
         rejected("parent-production-jedis", path -> addDependency(path, "zero-parent", dependency("redis.clients", "jedis", "compile", false)), "boundary");
         rejected("root-production-jedis", path -> append(path, "", dependencies(dependency("redis.clients", "jedis", "runtime", false))), "boundary");

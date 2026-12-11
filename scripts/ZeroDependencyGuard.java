@@ -182,7 +182,10 @@ public final class ZeroDependencyGuard {
         if (dep.group.equals("group.zn.zero") && to == null) throw failure("missing internal module: " + dep);
         if (dep.scope.equals("test")) return;
         String source = resolve(text(from.xml, "artifactId"), properties(from, Set.of()));
-        if (source.equals("zero-core") || FOUNDATIONS.contains(source)
+        boolean optionalNativeBuffer = source.equals("zero-protocol") && dep.group.equals("net.java.dev.jna")
+                && dep.artifact.equals("jna") && dep.optional.equals("true") && dep.scope.equals("compile")
+                && dep.type.equals("jar") && dep.classifier.isEmpty();
+        if (source.equals("zero-core") || FOUNDATIONS.contains(source) && !optionalNativeBuffer
                 && !(dep.group.equals("group.zn.zero") && dep.artifact.equals("zero-core"))) {
             throw failure("foundation boundary: " + source + " -> " + dep);
         }

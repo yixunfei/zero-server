@@ -276,7 +276,7 @@ public final class ScaffoldComponents {
                 StandardRuntimeCapabilityModel.LOCAL_REPOSITORIES);
         add(definitions, "cache", "cache.CacheRuntime", StandardRuntimeCapabilityModel.LOCAL_CACHE);
         add(definitions, "log", "log.LogRuntime", StandardRuntimeCapabilityModel.LOCAL_LOG_SINK,
-                StandardRuntimeCapabilityModel.LOCAL_LOG_APPENDER);
+                StandardRuntimeCapabilityModel.LOCAL_LOG_APPENDER, StandardRuntimeCapabilityModel.LOCAL_TRACE);
         add(definitions, "monitor", "monitor.MonitorRuntimeComponent", StandardRuntimeCapabilityModel.LOCAL_MONITOR);
         add(definitions, "discovery", "discovery.DiscoveryRuntime", List.of(), List.of(
                 MavenCoordinate.zero("zero-runtime-discovery")), Map.of(), "");

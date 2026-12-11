@@ -49,7 +49,7 @@ zero-architecture-guard=ok|modules=56|rules=20|violations=0|warnings=0
 
 - `zero-core` 不声明直接 dependencies。
 - `zero-runtime` 的非测试直接依赖恰好只有 `group.zn.zero:zero-core`。
-- `zero-event`、`zero-protocol`、`zero-actor` 当前只依赖 `zero-core`。
+- `zero-event`、`zero-protocol`、`zero-actor` 的仓内依赖均为 `zero-core`。`zero-protocol` 还允许可选的 JNA 原生内存依赖。
 - `zero-actor` 不直接绑定 RPC、Kafka、Nacos、Redis、MongoDB、PostgreSQL 或 Netty。
 
 这些规则保护核心内核和 Actor 调度路径，避免具体基础设施或上层语义反向污染底层。
