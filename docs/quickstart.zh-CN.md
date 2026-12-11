@@ -6,7 +6,7 @@
 
 ## 1. 准备环境
 
-需要 JDK 21 和 Git。仓库 Wrapper 会准备 Maven 3.9.16，无需另装全局 Maven；首次下载 Maven 和依赖需要网络。以下命令均在仓库根目录执行，使用 Wrapper 的命令在 PowerShell 中将 `./mvnw` 换为 `./mvnw.cmd`。
+需要 JDK 21 和 Git。仓库 Wrapper 会准备 Maven 3.10.0，无需另装全局 Maven；首次下载 Maven 和依赖需要网络。以下命令均在仓库根目录执行，使用 Wrapper 的命令在 PowerShell 中将 `./mvnw` 换为 `./mvnw.cmd`。
 
 ```bash
 git clone https://github.com/yixunfei/zero-server.git
