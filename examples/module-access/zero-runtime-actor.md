@@ -22,6 +22,10 @@ Actor runtime provider。
 
 内部事件通过 GameActorGateway 投递玩家 lane，保留 traceId；非法积分被拒绝且后续请求继续处理。
 
+通过 ActorRuntime.module(config) 把邮箱与调度预算接入组合根。业务通过 ACTOR_SCHEDULER 取得装配实例，在同一运行时内共享调度器。
+
+实现入口见 [ActorRuntime.java](../../zero-runtime-actor/src/main/java/group/zn/zero/runtime/actor/ActorRuntime.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/event-actor/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [EventActorConsumerTest.java](../modular-composition/event-actor/src/test/java/group/zn/zero/examples/composition/EventActorConsumerTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

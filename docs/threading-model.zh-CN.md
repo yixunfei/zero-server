@@ -1,5 +1,16 @@
 # 线程模型设计
 
+## 2026-10-28 显式受管路由入口
+
+`ManagedGameActorGateway` 将可阻塞 resolver 及发送准备放入组合根借用的非内联
+remote IO 执行域，按 maxInFlight 有界准入，不创建线程池。可信 SecurityContext
+在入口捕获、工作作用域恢复，结束清理并恢复先前身份。无入口身份不会继承工作
+线程残留身份。实际 Actor 状态仍由 scheduler 修改。
+
+该入口不提供跨调用 FIFO；需要顺序的入口应串行提交。close 只封闭新准入，
+不等待或强杀业务，不关闭借用资源。超时仍为传输阶段预算；发现端需独立有限 IO
+超时。原本地网关不增加线程切换。见[迁移](migrations/20261028-managed-game-actor-gateway.zh-CN.md)。
+
 ## 2026-10-14 请求范围与保存确认
 
 zero-game 的 RequestExecution/ContextualActorScheduler 在可选组合层恢复可信身份、trace、deadline 与 RPC 配置，不改变 Actor/core 依赖。每次投递独立保存上下文，完成/拒绝即释放；取消交付不提前释放物理阶段的 lane。任意业务异步链不自动继承 scope。
@@ -263,3 +274,9 @@ Room 创建回调及 scheduler 转交锁外执行，创建屏障暂存最多 409
 ## 2026-10-08 Frame 异步关闭
 
 FrameMatchRuntime 的清理始终在 match lane；使用 `closeAsync()` 观察完成/失败，失败可重试，不能在当前 lane 阻塞等待。共享 ActorScheduler 在全部对局清理完成后再关闭；同步 `close()` 仅在清理已完成时正常返回。见[迁移说明](migrations/20261008-audit-followup.zh-CN.md)。
+
+## 独立 JVM 监控（2026-10-24）
+
+`MonitoringExecutors` 构造不启线程，独立sampler1个fixed-delay任务，HTTP至多2线程/队列16/AbortPolicy；业务不建池，HTTP不读探针或等待采样。JDK dispatcher/timer和JVM线程另计。MonitorService借用池、close永久not-ready并拒绝迟到发布；组合根对全部自有池先shutdown，再按单调累计3秒await，超时shutdownNow并报告，不能强杀native探针。HTTP连接32、header32与秒级检查的JDK全局参数只在独立入口首次HttpServer前设置，不改变通用runtime线程模型。见[迁移](migrations/20261024-monitor-generation.zh-CN.md)。
+
+本机运维固定组合 `ops.local-v1` 的生命周期为 GM 业务/审批/CAS 准入关闭 → monitor 采样/发布/监听和执行域关闭 → GM 网络和执行域关闭。Netty 5 秒、GM 3 秒、monitor 累计 3 秒为等待预算，不是进程硬退出期限；维护 ON 不改变 monitor ready。审计与进程内状态语义沿用独立 GM。见[组合指南](guides/local-operations-generation.zh-CN.md)。

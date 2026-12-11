@@ -43,6 +43,26 @@ public final class VerifyDependencyGuard {
     private void run() throws Exception {
         guard.getMethod("verifyInventory", Path.class, List.class).invoke(null, Path.of("."), inspect(Path.of(".")));
         accepted("current-parent-test-and-classifiers", path -> { });
+        rejected("social-room-coupling", path -> addDependency(path, "zero-social",
+                dependency("group.zn.zero", "zero-room", "compile", false)), "independent service boundary");
+        rejected("data-boss-coupling", path -> addDependency(path, "zero-data-json",
+                dependency("group.zn.zero", "zero-boss", "compile", true)), "neutral data business closure");
+        rejected("mongo-business-dependency", path -> addDependency(path, "zero-data-mongo",
+                dependency("group.zn.zero", "zero-game-persistence", "compile", false)), "neutral data business closure");
+        rejected("mongo-business-optional", path -> addDependency(path, "zero-data-mongo",
+                dependency("group.zn.zero", "zero-game-persistence-mongo", "compile", true)), "neutral data business closure");
+        rejected("json-business-transitive", path -> addDependency(path, "zero-data-json",
+                dependency("group.zn.zero", "zero-game-persistence", "compile", false)), "neutral data business closure");
+        accepted("mongo-business-test-only", path -> addDependency(path, "zero-data-mongo",
+                dependency("group.zn.zero", "zero-game-persistence", "test", false)));
+        rejected("neutral-kafka", path -> addDependency(path, "zero-cache",
+                dependency("org.apache.kafka", "kafka-clients", "compile", false)), "driver boundary");
+        rejected("local-starter-outbox", path -> addDependency(path, "zero-server-starter",
+                dependency("group.zn.zero", "zero-outbox-kafka", "compile", false)), "local starter adapter boundary");
+        rejected("local-starter-auth-redis", path -> addDependency(path, "zero-server-starter",
+                dependency("group.zn.zero", "zero-auth-redis", "compile", false)), "local starter adapter boundary");
+        rejected("local-starter-owner-nacos", path -> addDependency(path, "zero-server-starter",
+                dependency("group.zn.zero", "zero-ownership-nacos", "compile", false)), "local starter adapter boundary");
         rejected("profile-jedis", path -> append(path, "zero-core", profile(dependency("redis.clients", "jedis", "compile", false))), "foundation boundary");
         rejected("parent-production-jedis", path -> addDependency(path, "zero-parent", dependency("redis.clients", "jedis", "compile", false)), "boundary");
         rejected("root-production-jedis", path -> append(path, "", dependencies(dependency("redis.clients", "jedis", "runtime", false))), "boundary");

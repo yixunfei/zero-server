@@ -30,6 +30,11 @@
             <artifactId>zero-protocol</artifactId>
         </dependency>
         <dependency>
+            <groupId>group.zn.zero</groupId>
+            <artifactId>zero-protocol-json</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
             <groupId>org.freemarker</groupId>
             <artifactId>freemarker</artifactId>
             <version>${freemarker.version}</version>
@@ -42,16 +47,38 @@
                 <directory>src/main/resources</directory>
             </resource>
             <resource>
-                <directory>${project.basedir}/..</directory>
-                <targetPath>scaffold-wrapper</targetPath>
+                <directory>${project.basedir}/../.mvn/wrapper</directory>
+                <targetPath>scaffold-wrapper/.mvn/wrapper</targetPath>
                 <includes>
-                    <include>mvnw</include>
-                    <include>mvnw.cmd</include>
-                    <include>.mvn/wrapper/maven-wrapper.properties</include>
+                    <include>maven-wrapper.properties</include>
                 </includes>
             </resource>
         </resources>
         <plugins>
+            <!-- 仓库根只作为两份启动脚本的复制来源。模块资源扫描范围由上面的目录限定。 -->
+            <plugin>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>copy-scaffold-launchers</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.outputDirectory}/scaffold-wrapper</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>${project.basedir}/..</directory>
+                                    <includes>
+                                        <include>mvnw</include>
+                                        <include>mvnw.cmd</include>
+                                    </includes>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>

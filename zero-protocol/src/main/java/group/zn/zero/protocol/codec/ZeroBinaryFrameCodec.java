@@ -33,10 +33,17 @@ public final class ZeroBinaryFrameCodec implements ProtocolFrameCodec {
      */
     public static final int FRAME_VERSION = 1;
 
+    private static final byte[] FRAME_MAGIC = new byte[] {'Z', 'R', 'O', '1'};
+
     /**
-     * 默认 magic：ZRO1。
+     * 兼容字段，初值为 ZRO1。编解码不读取此副本，新调用方可使用 {@link #magicBytes()}。
      */
-    public static final byte[] MAGIC = new byte[] {'Z', 'R', 'O', '1'};
+    public static final byte[] MAGIC = magicBytes();
+
+    /** @return ZRO1 的独立字节副本，可以由调用方写入自己的缓冲。 */
+    public static byte[] magicBytes() {
+        return FRAME_MAGIC.clone();
+    }
 
     /**
      * 最大扩展头字节数。
@@ -135,7 +142,7 @@ public final class ZeroBinaryFrameCodec implements ProtocolFrameCodec {
     }
 
     private void readHeader(final ZeroReader reader) {
-        for (byte magicByte : MAGIC) {
+        for (byte magicByte : FRAME_MAGIC) {
             if (reader.readByte() != magicByte) throw invalid("invalid frame magic");
         }
         int version = reader.readUnsignedInt();
@@ -150,7 +157,7 @@ public final class ZeroBinaryFrameCodec implements ProtocolFrameCodec {
      */
     @Override public void encodeTo(final ProtocolFrame frame, final ZeroWriter writer) {
         encodedLength(frame);
-        writer.writeBytes(MAGIC);
+        for (byte magicByte : FRAME_MAGIC) writer.writeByte(magicByte);
         writer.writeUnsignedInt(FRAME_VERSION);
         writer.writeUnsignedInt(frame.protocolVersion());
         writer.writeUnsignedInt(frame.flags());
@@ -165,7 +172,7 @@ public final class ZeroBinaryFrameCodec implements ProtocolFrameCodec {
     @Override public int encodedLength(final ProtocolFrame frame) {
         validateLength(frame.extensionLength(), maxExtensionLength, "extension");
         validateLength(frame.payloadLength(), maxPayloadLength, "payload");
-        long length = 5L + varintLength(frame.protocolVersion()) + varintLength(frame.flags())
+        long length = FRAME_MAGIC.length + 1L + varintLength(frame.protocolVersion()) + varintLength(frame.flags())
                 + varintLength(frame.protocolId()) + varintLength(frame.extensionLength()) + frame.extensionLength()
                 + varintLength(frame.payloadLength()) + frame.payloadLength();
         if (length > Integer.MAX_VALUE) throw invalid("frame length overflows");

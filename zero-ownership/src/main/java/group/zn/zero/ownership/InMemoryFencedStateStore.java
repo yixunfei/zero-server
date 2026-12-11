@@ -15,7 +15,7 @@ public final class InMemoryFencedStateStore<T> implements FencedStateStore<T> {
     /** 只保护本地状态与请求幂等表，不跨越 ownership 远程调用。 */
     private final Object stateLock = new Object();
     private final Map<OwnershipResource, StateSnapshot<T>> states = new HashMap<>();
-    private final Map<RequestKey, StoredCommit<T>> requests = new HashMap<>();
+    private final Map<StateCommitKey, StoredCommit<T>> requests = new HashMap<>();
     /** 每资源的归档 ID 水位；仅状态锁内访问，拒绝已释放收据的重放。 */
     private final Map<OwnershipResource, String> retiredThrough = new HashMap<>();
 
@@ -52,10 +52,21 @@ public final class InMemoryFencedStateStore<T> implements FencedStateStore<T> {
         }
     }
 
+    /** 读取同一状态锁下已经发布的收据；缺失/归档不等于未执行，不触碰租约或容量水位。 */
+    @Override
+    public Optional<StateCommitReceipt<T>> findReceipt(final StateCommitKey key) {
+        Objects.requireNonNull(key, "key");
+        synchronized (stateLock) {
+            var stored = requests.get(key);
+            return stored == null ? Optional.empty() : Optional.of(new StateCommitReceipt<>(key, stored.expectedVersion(),
+                    new StateSnapshot<>(stored.result().newVersion(), stored.result().payload())));
+        }
+    }
+
     @Override
     public CommitResult<T> commit(final StateCommitRequest<T> request) {
         Objects.requireNonNull(request, "request");
-        RequestKey key = new RequestKey(request.resource(), request.requestId());
+        StateCommitKey key = new StateCommitKey(request.resource(), request.requestId());
         return ownershipStore.withCurrent(request.lease(), clock, () -> commitCurrent(request, key));
     }
 
@@ -83,7 +94,7 @@ public final class InMemoryFencedStateStore<T> implements FencedStateStore<T> {
     }
 
     /** ownership 锁先于状态锁获取，使 lease 的释放/接管与本地状态写线性化。 */
-    private CommitResult<T> commitCurrent(final StateCommitRequest<T> request, final RequestKey key) {
+    private CommitResult<T> commitCurrent(final StateCommitRequest<T> request, final StateCommitKey key) {
         synchronized (stateLock) {
             String watermark = retiredThrough.get(request.resource());
             if (watermark != null && request.requestId().compareTo(watermark) <= 0) {
@@ -93,14 +104,14 @@ public final class InMemoryFencedStateStore<T> implements FencedStateStore<T> {
             if (previous != null) {
                 if (!Objects.equals(previous.payload(), request.payload())
                         || !previous.expectedVersion().equals(request.expectedVersion())) {
-                    throw new OwnershipException("request id was reused with a different payload");
+                    throw new OwnershipException(OwnershipErrorCode.REQUEST_CONFLICT, "request id was reused with a different payload");
                 }
                 return new CommitResult<>(false, true, previous.result().newVersion(), previous.result().payload());
             }
             StateSnapshot<T> currentState = states.get(request.resource());
             StateVersion actual = currentState == null ? StateVersion.initial() : currentState.version();
             if (!actual.equals(request.expectedVersion())) {
-                throw new OwnershipException("state version conflict");
+                throw new OwnershipException(OwnershipErrorCode.VERSION_CONFLICT, "state version conflict");
             }
             if (requests.size() >= requestCapacity) {
                 throw new OwnershipException("request receipt capacity exceeded");
@@ -113,8 +124,6 @@ public final class InMemoryFencedStateStore<T> implements FencedStateStore<T> {
             return result;
         }
     }
-
-    private record RequestKey(OwnershipResource resource, String requestId) { }
 
     private record StoredCommit<T>(StateVersion expectedVersion, T payload, CommitResult<T> result) { }
 }

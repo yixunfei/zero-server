@@ -10,6 +10,7 @@ import group.zn.zero.log.LogResult;
 import group.zn.zero.log.LogSource;
 import group.zn.zero.log.LogType;
 import group.zn.zero.log.ZeroLogRecord;
+import group.zn.zero.log.TraceSpanKind;
 import group.zn.zero.runtime.api.GameRuntime;
 import group.zn.zero.runtime.bootstrap.RuntimeBasics;
 import java.time.Instant;
@@ -56,6 +57,17 @@ class LogRuntimeTest {
             assertEquals(1, replacement.records().size());
             assertEquals("custom", replacement.records().getFirst().fields().get("runtimeMode"));
             assertEquals(0, defaults.get());
+        }
+    }
+
+    /** 本地日志模块同时装配 trace runtime，并通过默认内存 exporter 完成 span 生命周期。 */
+    @Test
+    void moduleProvidesTraceRuntime() {
+        try (GameRuntime runtime = RuntimeBasics.builder().install(LogRuntime.module(() -> new InMemoryLogSink())).build()) {
+            runtime.start();
+            try (var span = runtime.require(LogRuntime.TRACE_RUNTIME).startSpan("runtime-test", TraceSpanKind.INTERNAL)) {
+                span.attribute("component", "runtime-log");
+            }
         }
     }
 }

@@ -15,10 +15,14 @@ import java.util.Set;
  * @author zn
  */
 public final class LocalRankingService implements RankingService {
-    /** 单次 Top 查询上限。 */
-    private static final int MAX_LIMIT = 100;
-    /** 每个榜单保留的精确评分收据上限；满时拒绝新键以免重复副作用。 */
-    private static final int REQUEST_RECEIPT_CAPACITY = 65_536;
+    /** 实例内所有资源的有界配置。 */
+    private final RankingLimits limits;
+    /** 进程期owner标识，不以缺失内存记录否定旧实例提交。 */
+    private final String epoch = java.util.UUID.randomUUID().toString();
+    /** 总条目数，由服务锁保护。 */
+    private int totalEntries;
+    /** 总评分收据数，由服务锁保护，包含全部活跃榜单。 */
+    private int totalReceipts;
     /** 赛季榜单目录，由服务锁保护。 */
     private final Map<Key, Board> boards = new HashMap<>();
     /** 全局已退役赛季水位，防止删除后隐式重建旧赛季。 */
@@ -38,8 +42,55 @@ public final class LocalRankingService implements RankingService {
      * @throws NullPointerException 参数为空。
      */
     public LocalRankingService(final RankingEventSink events, final RankingMetrics metrics) {
+        this(RankingLimits.defaults(), events, metrics);
+    }
+
+    /** @param limits 已校验的实例预算；无线程或外部资源。 */
+    public LocalRankingService(final RankingLimits limits) {
+        this(limits, RankingEventSink.NOOP, RankingMetrics.NOOP);
+    }
+
+    /** @param limits 全部预算。 @param events 提交后锁外事件。 @param metrics 锁外指标。 */
+    public LocalRankingService(final RankingLimits limits, final RankingEventSink events, final RankingMetrics metrics) {
+        this.limits = Objects.requireNonNull(limits, "limits");
         this.events = Objects.requireNonNull(events, "events");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
+    }
+
+    @Override public String epoch() { return epoch; }
+
+    /** 只查询评分提交事实，不调用观察器；旧epoch或已退役不能解释为未执行。 */
+    @Override public synchronized RankingSubmissionStatus querySubmission(final RankingSubmissionQuery query) {
+        Objects.requireNonNull(query, "query");
+        Key season = key(query.rankingId(), query.seasonId());
+        identifier(query.uid());
+        identifier(query.idempotencyKey());
+        if (query.epoch() == null || query.epoch().length() != 36
+                || query.seasonSequence() <= 0 || query.sequence() <= 0) {
+            throw new IllegalArgumentException("invalid ranking submission reference");
+        }
+        if (!epoch.equals(query.epoch())) return status(RankingSubmissionStatus.State.UNKNOWN_EPOCH);
+        Board board = boards.get(season);
+        if (board == null) {
+            return status(query.seasonSequence() <= retiredSeason
+                    ? RankingSubmissionStatus.State.RETIRED : RankingSubmissionStatus.State.NOT_RECORDED);
+        }
+        if (query.seasonSequence() != board.seasonSequence) {
+            throw RankingErrorCode.RANKING_IDEMPOTENCY_CONFLICT.failure("season sequence mismatch");
+        }
+        ScoreReceipt receipt = board.receipts.get(new ScoreRequestKey(query.uid(), query.idempotencyKey()));
+        if (receipt != null) {
+            if (receipt.sequence() != query.sequence()) {
+                throw RankingErrorCode.RANKING_IDEMPOTENCY_CONFLICT.failure("score sequence mismatch");
+            }
+            return new RankingSubmissionStatus(RankingSubmissionStatus.State.COMMITTED, receipt.result());
+        }
+        return status(query.sequence() <= board.retiredRequest
+                ? RankingSubmissionStatus.State.RETIRED : RankingSubmissionStatus.State.NOT_RECORDED);
+    }
+
+    private static RankingSubmissionStatus status(final RankingSubmissionStatus.State state) {
+        return new RankingSubmissionStatus(state, null);
     }
 
     /** 提交带显式单调序号的评分请求。 */
@@ -49,10 +100,9 @@ public final class LocalRankingService implements RankingService {
         RankingEntry result;
         boolean submitted = false;
         synchronized (this) {
-            Objects.requireNonNull(uid, "uid");
+            identifier(uid);
             Objects.requireNonNull(mode, "mode");
-            Objects.requireNonNull(idempotencyKey, "idempotencyKey");
-            if (idempotencyKey.isBlank()) throw new IllegalArgumentException("idempotencyKey");
+            identifier(idempotencyKey);
             Board board = board(rankingId, seasonId);
             if (board.state != SeasonState.OPEN) {
                 throw RankingErrorCode.RANKING_SEASON_STATE_INVALID.failure("season is " + board.state);
@@ -66,24 +116,31 @@ public final class LocalRankingService implements RankingService {
             ScoreReceipt receipt = board.receipts.get(requestKey);
             if (receipt != null) {
                 if (receipt.sequence() != sequence || !receipt.fingerprint().equals(fingerprint)) {
-                    throw RankingErrorCode.RANKING_IDEMPOTENCY_CONFLICT.failure("uid=" + uid);
+                    throw RankingErrorCode.RANKING_IDEMPOTENCY_CONFLICT.failure("score request differs");
                 }
                 return receipt.result();
             }
-            if (board.receipts.size() >= REQUEST_RECEIPT_CAPACITY) {
-                throw RankingErrorCode.RANKING_IDEMPOTENCY_CAPACITY_EXCEEDED.failure("capacity=" + REQUEST_RECEIPT_CAPACITY);
+            if (board.receipts.size() >= limits.maxReceiptsPerBoard() || totalReceipts >= limits.maxReceiptsTotal()) {
+                throw RankingErrorCode.RANKING_IDEMPOTENCY_CAPACITY_EXCEEDED.failure("receipt budget exhausted");
             }
             RankingEntry previous = board.entries.get(uid);
+            if (previous == null && (board.entries.size() >= limits.maxEntriesPerBoard()
+                    || totalEntries >= limits.maxEntriesTotal())) {
+                throw RankingErrorCode.RANKING_CAPACITY_EXCEEDED.failure("entry budget exhausted");
+            }
             long merged = previous == null ? score : switch (mode) {
                 case SET -> score;
                 case MAX -> Math.max(previous.score(), score);
                 case ADD -> addScore(previous.score(), score);
             };
-            result = new RankingEntry(uid, merged, tieBreakValue, System.currentTimeMillis(), board.version + 1);
+            long version = addScore(board.version, 1);
+            result = new RankingEntry(uid, merged, tieBreakValue, System.currentTimeMillis(), version);
             board.index.replace(previous, result);
             board.entries.put(uid, result);
             board.receipts.put(requestKey, new ScoreReceipt(sequence, fingerprint, result));
-            board.version++;
+            board.version = version;
+            if (previous == null) totalEntries++;
+            totalReceipts++;
             board.top = null;
             submitted = true;
         }
@@ -98,12 +155,14 @@ public final class LocalRankingService implements RankingService {
      * 按索引顺序读取 Top K，不全量排序；只读，线程安全。
      * @param rankingId 榜单 ID。
      * @param seasonId 赛季 ID。
-     * @param limit 1..100。
+     * @param limit 1..配置的maxQueryEntries（默认100）。
      * @return 不可变有序列表，可为空，可跨线程共享。
      * @throws group.zn.zero.core.error.ZeroException limit 超限。
      */
     @Override public synchronized List<RankingEntry> queryTop(final String rankingId, final String seasonId, final int limit) {
-        if (limit < 1 || limit > MAX_LIMIT) throw RankingErrorCode.RANKING_QUERY_LIMIT_EXCEEDED.failure("limit=" + limit);
+        if (limit < 1 || limit > limits.maxQueryEntries()) {
+            throw RankingErrorCode.RANKING_QUERY_LIMIT_EXCEEDED.failure("query budget exceeded");
+        }
         Board board = boards.get(key(rankingId, seasonId));
         if (board == null) return List.of();
         if (board.top == null || board.topLimit != limit) {
@@ -123,7 +182,7 @@ public final class LocalRankingService implements RankingService {
      */
     @Override public synchronized Optional<PlayerRank> queryPlayerRank(final String rankingId, final String seasonId,
             final String uid) {
-        Objects.requireNonNull(uid, "uid");
+        identifier(uid);
         Board board = boards.get(key(rankingId, seasonId));
         RankingEntry entry = board == null ? null : board.entries.get(uid);
         return entry == null ? Optional.empty() : Optional.of(new PlayerRank(
@@ -166,14 +225,19 @@ public final class LocalRankingService implements RankingService {
             final SeasonState target, final long sequence, final String idempotencyKey) {
         synchronized (this) {
             Objects.requireNonNull(target, "target");
-            Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+            identifier(idempotencyKey);
             Key season = key(rankingId, seasonId);
             if (sequence <= 0) throw new IllegalArgumentException("sequence must be positive");
             if (sequence <= retiredSeason) {
                 throw RankingErrorCode.RANKING_SEASON_STATE_INVALID.failure("season retired");
             }
             Board board = boards.get(season);
-            if (board == null) board = new Board();
+            if (board == null) {
+                if (boards.size() >= limits.maxBoards()) {
+                    throw RankingErrorCode.RANKING_CAPACITY_EXCEEDED.failure("board budget exhausted");
+                }
+                board = new Board();
+            }
             if (board.seasonSequence != 0 && board.seasonSequence != sequence) {
                 throw RankingErrorCode.RANKING_IDEMPOTENCY_CONFLICT.failure("season sequence mismatch");
             }
@@ -200,7 +264,7 @@ public final class LocalRankingService implements RankingService {
      */
     @Override public boolean settle(final String rankingId, final String seasonId, final String settlementId) {
         synchronized (this) {
-            Objects.requireNonNull(settlementId, "settlementId");
+            identifier(settlementId);
             Board board = boards.get(key(rankingId, seasonId));
             if (board != null && board.settlements.contains(settlementId)) return false;
             if (board == null || board.state != SeasonState.SETTLING) {
@@ -227,7 +291,9 @@ public final class LocalRankingService implements RankingService {
         int before = board.receipts.size();
         board.receipts.entrySet().removeIf(entry -> entry.getValue().sequence() <= sequence);
         board.retiredRequest = sequence;
-        return before - board.receipts.size();
+        int released = before - board.receipts.size();
+        totalReceipts -= released;
+        return released;
     }
 
     @Override public synchronized int retireSeasonsThrough(final long sequence) {
@@ -240,7 +306,12 @@ public final class LocalRankingService implements RankingService {
             }
         }
         int before = boards.size();
-        boards.keySet().removeIf(key -> boards.get(key).seasonSequence <= sequence);
+        boards.values().removeIf(board -> {
+            if (board.seasonSequence > sequence) return false;
+            totalEntries -= board.entries.size();
+            totalReceipts -= board.receipts.size();
+            return true;
+        });
         retiredSeason = sequence;
         return before - boards.size();
     }
@@ -259,8 +330,17 @@ public final class LocalRankingService implements RankingService {
                 || (to == SeasonState.CANCELLED && from != SeasonState.SETTLED
                         && from != SeasonState.ARCHIVED && from != SeasonState.CANCELLED);
     }
-    private static Key key(final String ranking, final String season) {
-        return new Key(Objects.requireNonNull(ranking, "rankingId"), Objects.requireNonNull(season, "seasonId"));
+    private Key key(final String ranking, final String season) {
+        identifier(ranking);
+        identifier(season);
+        return new Key(ranking, season);
+    }
+
+    private void identifier(final String value) {
+        Objects.requireNonNull(value, "ranking identifier");
+        if (value.length() > limits.maxIdentifierLength() || value.isBlank()) {
+            throw new IllegalArgumentException("ranking identifier length or content invalid");
+        }
     }
     /** 结构化目录键，避免分隔符歧义。 @author zn */
     private record Key(String rankingId, String seasonId) { }

@@ -124,7 +124,18 @@ public final class RunLocalPrototype {
         }
 
         Manifest manifest = Manifest.read(projectDir.resolve(MANIFEST_FILE));
-        runCommand(smokeCommand(options, projectDir));
+        boolean deploymentGenerated = generateDeploymentResources(options, projectDir);
+        boolean verified = false;
+        boolean tested = false;
+        boolean ran = false;
+        boolean networkVerified = false;
+        if (!options.skipVerification()) {
+            CommandResult verification = runCommand(smokeCommand(options, projectDir));
+            verified = true;
+            tested = verificationFlag(verification.output(), "tested");
+            ran = verificationFlag(verification.output(), "ran");
+            networkVerified = verificationFlag(verification.output(), "networkVerified");
+        }
         Path businessGuide = projectDir.resolve("BUSINESS_GUIDE.md");
         System.out.println();
         System.out.println("Next business step:");
@@ -136,12 +147,37 @@ public final class RunLocalPrototype {
                 + "|template=" + manifest.template()
                 + "|project=" + manifest.projectName()
                 + "|installed=" + installed
-                + "|tested=" + !options.skipTests()
-                + "|ran=" + !options.skipRun()
+                + "|verification=" + verified
+                + "|kubernetesResources=" + deploymentGenerated
+                + "|tested=" + tested
+                + "|ran=" + ran
+                + "|networkVerified=" + networkVerified
                 + "|externalMiddleware=" + manifest.externalMiddleware()
                 + "|requiresExternalServices=" + manifest.requiresExternalServices()
                 + "|productionReady=false"
                 + "|requiresConfirmation=true");
+    }
+
+    private static boolean verificationFlag(final String output, final String name) {
+        Matcher summary = Pattern.compile("(?m)^zero-scaffold-runner=ok\\|[^\\r\\n]*$").matcher(output);
+        String line = null;
+        while (summary.find()) line = summary.group();
+        if (line == null) throw new IllegalStateException("scaffold verification summary is missing");
+        Matcher flag = Pattern.compile("(?:^|\\|)" + Pattern.quote(name) + "=(true|false)(?:\\||$)")
+                .matcher(line);
+        if (!flag.find()) throw new IllegalStateException("scaffold verification summary is missing " + name);
+        return Boolean.parseBoolean(flag.group(1));
+    }
+
+    /** Generates deployment resources only for an explicitly selected Kubernetes architecture. */
+    private static boolean generateDeploymentResources(final Options options, final Path projectDir)
+            throws IOException, InterruptedException {
+        if (!"kubernetes".equals(options.architecture())) {
+            return false;
+        }
+        runCommand(List.of(javaCommand(), "scripts/GenerateKubernetesResources.java",
+                "--projectDir", projectDir.toString()));
+        return true;
     }
 
     private static void verifyEnvironment() throws IOException, InterruptedException {
@@ -229,10 +265,26 @@ public final class RunLocalPrototype {
             command.add("--catalog");
             command.add(options.catalog());
         }
+        addSelection(command, "--transport", options.transport());
+        addSelection(command, "--protocol", options.protocol());
+        addSelection(command, "--login", options.login());
+        addSelection(command, "--governance", options.governance());
+        addSelection(command, "--gm", options.gm());
+        addSelection(command, "--hotupdate", options.hotUpdate());
+        addSelection(command, "--configuration", options.configuration());
+        addSelection(command, "--observability", options.observability());
+        addSelection(command, "--architecture", options.architecture());
         if (options.force()) {
             command.add("--force");
         }
         return command;
+    }
+
+    private static void addSelection(final List<String> command, final String name, final String value) {
+        if (value != null && !value.isBlank()) {
+            command.add(name);
+            command.add(value);
+        }
     }
 
     /** 读取生成 POM 的框架依赖，只安装所选模块及 Maven 推导的上游闭包。 */
@@ -422,9 +474,14 @@ public final class RunLocalPrototype {
         System.out.println("  --force                   Reuse outputDir with ownership and conflict checks.");
         System.out.println("  --components <ids>        Select runtime components (comma-separated).");
         System.out.println("  --catalog <file>          Use an explicit trusted component catalog.");
+        System.out.println("  --transport/--protocol    Typed transport and application protocol choices.");
+        System.out.println("  --login/--governance      Typed identity and communication governance choices.");
+        System.out.println("  --gm/--hotupdate          Typed GM and hot-update choices.");
+        System.out.println("  --configuration/--observability/--architecture  Typed runtime choices.");
         System.out.println("  --skipInstall             Reuse installed artifacts; run without this flag after framework changes.");
         System.out.println("  --skipTests               Skip generated project Maven clean test.");
         System.out.println("  --skipRun                 Skip generated project Maven exec:java.");
+        System.out.println("  --skipVerification        Generate/install only; skip scaffold smoke verification.");
         System.out.println("  --help, -h                Print this help.");
         System.out.println();
         System.out.println("On success, read generated BUSINESS_GUIDE.md and follow `First Business Change`.");
@@ -464,10 +521,20 @@ public final class RunLocalPrototype {
             String fromKeywords,
             String components,
             String catalog,
+            String transport,
+            String protocol,
+            String login,
+            String governance,
+            String gm,
+            String hotUpdate,
+            String configuration,
+            String observability,
+            String architecture,
             boolean force,
             boolean skipInstall,
             boolean skipTests,
-            boolean skipRun) {
+            boolean skipRun,
+            boolean skipVerification) {
 
         private static Options parse(final String[] args) {
             Map<String, String> values = new LinkedHashMap<>();
@@ -475,6 +542,7 @@ public final class RunLocalPrototype {
             boolean skipInstall = false;
             boolean skipTests = false;
             boolean skipRun = false;
+            boolean skipVerification = false;
             for (int index = 0; index < args.length; index++) {
                 String key = args[index];
                 if ("--force".equalsIgnoreCase(key)) {
@@ -493,12 +561,18 @@ public final class RunLocalPrototype {
                     skipRun = true;
                     continue;
                 }
+                if ("--skipVerification".equalsIgnoreCase(key) || "--skip-verification".equalsIgnoreCase(key)) {
+                    skipVerification = true;
+                    continue;
+                }
                 if (!key.startsWith("--")) {
                     throw new IllegalArgumentException("unsupported argument: " + key);
                 }
                 String normalizedKey = key.toLowerCase(Locale.ROOT);
                 if (!List.of("--fromkeywords", "--from-keywords", "--template", "--projectname",
-                        "--packagename", "--outputdir", "--zeroversion", "--components", "--catalog").contains(normalizedKey)) {
+                        "--packagename", "--outputdir", "--zeroversion", "--components", "--catalog",
+                        "--transport", "--protocol", "--login", "--governance", "--gm", "--hotupdate",
+                        "--configuration", "--observability", "--architecture").contains(normalizedKey)) {
                     throw new IllegalArgumentException("unsupported argument: " + key);
                 }
                 if (index + 1 >= args.length || args[index + 1].startsWith("--")) {
@@ -519,8 +593,13 @@ public final class RunLocalPrototype {
             String template = fromKeywords.isBlank() ? values.getOrDefault("--template", DEFAULT_TEMPLATE) : "";
             validate(projectName, packageName, zeroVersion);
             return new Options(projectName, packageName, Path.of(output), zeroVersion, template, fromKeywords,
-                    values.getOrDefault("--components", ""), values.getOrDefault("--catalog", ""), force,
-                    skipInstall, skipTests, skipRun);
+                    values.getOrDefault("--components", ""), values.getOrDefault("--catalog", ""),
+                    values.getOrDefault("--transport", "none"), values.getOrDefault("--protocol", "binary-dsl"),
+                    values.getOrDefault("--login", "local-demo"), values.getOrDefault("--governance", "none"),
+                    values.getOrDefault("--gm", "none"), values.getOrDefault("--hotupdate", "none"),
+                    values.getOrDefault("--configuration", "file"), values.getOrDefault("--observability", "basic"),
+                    values.getOrDefault("--architecture", "single"), force,
+                    skipInstall, skipTests, skipRun, skipVerification);
         }
 
         private String selectorLabel() {

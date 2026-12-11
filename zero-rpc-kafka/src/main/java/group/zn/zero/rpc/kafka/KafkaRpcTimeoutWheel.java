@@ -116,7 +116,9 @@ final class KafkaRpcTimeoutWheel implements AutoCloseable {
         for (int index = 0; index < wheelSize; index++) {
             buckets[index] = new HashMap<>();
         }
-        this.ticking = Objects.requireNonNull(timer, "timer").scheduleWithFixedDelay(
+        // tick代表真实经过的时间；固定延迟会累加调度/扫描耗时，拖长请求期限。
+        // 固定速率仅保留一个周期任务，延迟后串行追赶，不创建额外线程或pending任务。
+        this.ticking = Objects.requireNonNull(timer, "timer").scheduleAtFixedRate(
                 this::tick, tickNanos, tickNanos, java.util.concurrent.TimeUnit.NANOSECONDS);
     }
 

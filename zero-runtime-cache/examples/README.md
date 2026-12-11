@@ -31,6 +31,6 @@ mvn -B -ntp -pl zero-server-starter -am "-Dtest=ZeroServerApplicationTest#fullLo
 
 通过 Starter 组合根安装 provider。完整示例依赖 Starter；单个 runtime 坐标不包含完整组合根。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-runtime-cache.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-runtime-cache.md)。

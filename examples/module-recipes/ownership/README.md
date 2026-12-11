@@ -29,7 +29,7 @@ initialVersion=1，replayed=true，firstEpoch=1，secondEpoch=2，finalVersion=2
 
 payload 使用不可变值；存储不会深拷贝业务对象。原请求重放必须携带相同 expectedVersion 和 payload，且仍需当前有效租约。进程重启应生成新的 incarnationId，资源重新创建应更新 generation。
 
-当前本地实现多类拒绝共享 `SYSTEM_ERROR`；示例通过具体操作与最终状态区分场景，不依赖异常消息作业务分支。收据有界，默认容量 4096；长期使用需设计归档策略，不能把幂等收据当成无限缓存。
+本例首次写入后的旧版本提交返回 `VERSION_CONFLICT`。租约交接后，旧 owner 写入及重放均返回 `STALE_FENCE`。调用方可读取机器码并核对最终状态。收据有界，默认容量 4096；长期使用需设计归档策略，不能把幂等收据当成无限缓存。
 
 ## 扩展位置
 

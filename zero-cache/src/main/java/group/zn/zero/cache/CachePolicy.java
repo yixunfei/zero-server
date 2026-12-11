@@ -26,7 +26,7 @@ public record CachePolicy(
         Duration loadTimeout,
         Duration writeTimeout) {
 
-    /** 默认加载超时，防止无响应加载永久占用单飞许可。 */
+    /** 默认加载观察期限。实际加载完成后才归还并发许可。 */
     public static final Duration DEFAULT_LOAD_TIMEOUT = Duration.ofSeconds(3);
 
     /** 默认写入观察期限；不是后端取消期限。 */
@@ -88,6 +88,7 @@ public record CachePolicy(
         ttlJitter = nonNegative(ttlJitter, "ttlJitter");
         loadTimeout = positive(loadTimeout, "loadTimeout");
         writeTimeout = positive(writeTimeout, "writeTimeout");
+        loadTimeout.toNanos();
         writeTimeout.toNanos();
         if (maxLocalEntries <= 0) {
             throw new IllegalArgumentException("maxLocalEntries must be positive");

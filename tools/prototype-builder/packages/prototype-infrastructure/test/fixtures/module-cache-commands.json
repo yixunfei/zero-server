@@ -1,0 +1,14 @@
+[
+  {"op": "add", "baseRevision": 0, "id": "cache-fast", "ownerRef": "role.cache-probe", "name": "Fast"},
+  {"op": "add", "baseRevision": 1, "id": "cache-reference", "ownerRef": "role.cache-probe", "name": "Reference"},
+  {"op": "configure", "baseRevision": 2, "id": "cache-fast", "values": {
+    "runtime.cache.local.maxEntries": 1,
+    "runtime.cache.local.ttlMillis": 1000,
+    "runtime.cache.local.maxValueBytes": 4
+  }},
+  {"op": "configure", "baseRevision": 3, "id": "cache-reference", "values": {
+    "runtime.cache.local.maxEntries": 3,
+    "runtime.cache.local.ttlMillis": 60000,
+    "runtime.cache.local.maxValueBytes": 24
+  }}
+]

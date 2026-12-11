@@ -31,6 +31,6 @@ mvn -B -ntp -pl zero-runtime-net -am "-Dtest=NetworkRuntimeTest" "-Dsurefire.fai
 
 验证模块装配和解析配置，未启动监听端口。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-runtime-net.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-runtime-net.md)。

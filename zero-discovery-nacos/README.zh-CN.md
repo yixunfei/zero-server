@@ -91,7 +91,8 @@ zero.discovery.nacos.secret-key=
 | `zero.discovery.nacos.secret-key` | 空 | Nacos secret key |
 | `zero.discovery.nacos.default-group` | `DEFAULT_GROUP` | 默认服务分组 |
 | `zero.discovery.nacos.default-cluster` | `DEFAULT` | 默认集群 |
-| `zero.discovery.nacos.request-timeout-millis` | `3000` | Nacos SDK 请求超时 |
+| `zero.discovery.nacos.request-timeout-millis` | `3000` | Naming gRPC 单次请求、适配器就绪及停止观察预算，单位毫秒；不代表整个初始化/清理的总期限 |
+| `zero.discovery.nacos.notification-capacity` | `1024` | 订阅及本地通知的实际名额，范围 1–65536；回调仍执行时不提前归还 |
 | `zero.discovery.nacos.naming-load-cache-at-start` | `false` | 是否启动时加载本地命名缓存 |
 | `zero.discovery.nacos.health-update-mode` | `reregister` | 健康更新模式：`local_only`、`reregister`、`fail_fast` |
 
@@ -101,6 +102,12 @@ zero.discovery.nacos.secret-key=
 - 环境变量：`ZERO_NACOS_SERVER_ADDR`、`ZERO_NACOS_NAMESPACE` 等。
 
 优先级为：`ZeroConfig`、系统属性、环境变量、默认值。
+
+工具生成的 Nacos 工程使用非秘密 `NacosDiscoveryTuning` 快照：设计中的默认值 → 项目默认 → 服务覆盖，生成 `discovery-runtime.properties` 后由组合根启动时读取。此入口请求预算范围为 1–300000 毫秒，提供 `--configuration` 查看有效值；外部身份材料保持独立。不要把工具设计覆盖与直接调用 `NacosDiscoveryFactory.fromConfig` 的进程配置入口混用。
+
+请求预算实际写入锁定 SDK 的 `namingRequestTimeout`；旧 `configRequestTimeout` 不控制 Naming gRPC。SDK 请求自动重发固定为 0，显式要求其他次数会在取得资源前拒绝。SDK 的连接重建与临时注册/订阅补登记仍可发生，不等同业务写重试、自动接管或提交确认。旧 HTTP 持久实例路径使用 SDK 自身全局预算；本参数不约束该路径、同步工厂初始化和 SDK 同步清理的总耗时。
+
+订阅预算在调用 SDK 前取得，超限报告 `ZERO-DISCOVERY-OVERLOADED`。SDK 快照可合并为最后一份完整快照，不能把通知数量当业务事件次数。关闭失败仍需由拥有者处理，观察超时不表示实际 SDK 或回调已经终止。行为迁移及本轮有限实测见[迁移说明](../docs/migrations/20261105-demand-driven-architecture.zh-CN.md)。
 
 ## 6. 代码用法
 

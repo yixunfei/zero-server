@@ -16,7 +16,12 @@ import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 import java.time.Clock;
 
-/** Explicit event bindings and lazy local providers. */
+/**
+ * Explicit event bindings and lazy local providers.
+ *
+ * <p>将 EventRuntime.module 加入装配后，通过 EVENT_BUS 发布事件。
+ * 处理器失败的记录进入装配的死信接收端，验证失败路径时同时检查该接收端。</p>
+ */
 public final class EventRuntime {
     public static final ComponentKey<DeadLetterSink> DEAD_LETTER_SINK = ComponentKey.single(
             StandardRuntimeCapabilityModel.DEAD_LETTER_SINK, DeadLetterSink.class);

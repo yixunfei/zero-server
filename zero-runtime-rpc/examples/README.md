@@ -31,6 +31,6 @@ mvn -B -ntp -f examples/modular-composition/center-logic/pom.xml test exec:java
 
 契约注解和 RpcResult 属于 zero-rpc-common；绑定和调用端还需 zero-rpc。复制完整 POM 及 codec 注册。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-runtime-rpc.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-runtime-rpc.md)。

@@ -18,7 +18,7 @@ import java.util.Optional;
 import redis.clients.jedis.RedisClient;
 
 /**
- * Redis driver-backed snapshot/index/journal 信封存储。
+ * Standalone Redis 7+ 的 snapshot/index/journal 信封存储。
  *
  * @author zn
  */
@@ -28,16 +28,21 @@ public final class RedisDriverEnvelopeStore implements ZeroDataEnvelopeStore {
     private static final int BATCH_SIZE = 256;
 
     /**
-     * Redis 条件保存脚本。
+     * 先检查所有脚本 key 的类型，避免执行部分写入后才遇到类型错误。
      */
-    private static final byte[] SAVE_IF_VERSION_SCRIPT = """
-            local types = {'string', 'string', 'set', 'list'}
+    private static final String CHECK_KEY_TYPES = """
             for i = 1, #KEYS do
               local actual = redis.call('TYPE', KEYS[i]).ok
               if actual ~= 'none' and actual ~= types[i] then
                 return redis.error_reply('WRONGTYPE data key type mismatch')
               end
             end
+            """;
+
+    /** 集合目录与对象 CAS 在同一个 standalone Redis 脚本提交。 */
+    private static final byte[] SAVE_IF_VERSION_SCRIPT = ("""
+            local types = {'string', 'string', 'set', 'list', 'set'}
+            """ + CHECK_KEY_TYPES + """
             local current = redis.call('GET', KEYS[2])
             if ARGV[6] == 'snapshot' then
               if current and (#current > #ARGV[2] or (#current == #ARGV[2] and current > ARGV[2])) then
@@ -52,37 +57,44 @@ public final class RedisDriverEnvelopeStore implements ZeroDataEnvelopeStore {
                 return 0
               end
             end
+            local allowed = redis.acl_check_cmd
+            if not (allowed('SADD', KEYS[5], KEYS[3]) and allowed('SET', KEYS[1], ARGV[3]) and
+                allowed('SET', KEYS[2], ARGV[2]) and allowed('SADD', KEYS[3], ARGV[4]) and
+                allowed('RPUSH', KEYS[4], ARGV[5]) and allowed('LTRIM', KEYS[4], -1024, -1)) then
+              return redis.error_reply('NOPERM data key write denied')
+            end
+            redis.call('SADD', KEYS[5], KEYS[3])
             redis.call('SET', KEYS[1], ARGV[3])
             redis.call('SET', KEYS[2], ARGV[2])
             redis.call('SADD', KEYS[3], ARGV[4])
             redis.call('RPUSH', KEYS[4], ARGV[5])
             redis.call('LTRIM', KEYS[4], -1024, -1)
             return 1
-            """.getBytes(StandardCharsets.UTF_8);
+            """).getBytes(StandardCharsets.UTF_8);
 
     /**
      * 原子删除快照、版本、索引和删除日志脚本。
      */
-    private static final byte[] DELETE_SCRIPT = """
+    private static final byte[] DELETE_SCRIPT = ("""
             local types = {'string', 'string', 'set', 'list'}
-            for i = 1, #KEYS do
-              local actual = redis.call('TYPE', KEYS[i]).ok
-              if actual ~= 'none' and actual ~= types[i] then
-                return redis.error_reply('WRONGTYPE data key type mismatch')
-              end
-            end
+            """ + CHECK_KEY_TYPES + """
             if not redis.call('GET', KEYS[1]) then
               return 0
             end
             if redis.call('GET', KEYS[2]) ~= ARGV[3] then
               return -1
             end
+            local allowed = redis.acl_check_cmd
+            if not (allowed('DEL', KEYS[1], KEYS[2]) and allowed('SREM', KEYS[3], ARGV[1]) and
+                allowed('RPUSH', KEYS[4], ARGV[2]) and allowed('LTRIM', KEYS[4], -1024, -1)) then
+              return redis.error_reply('NOPERM data key delete denied')
+            end
             redis.call('DEL', KEYS[1], KEYS[2])
             redis.call('SREM', KEYS[3], ARGV[1])
             redis.call('RPUSH', KEYS[4], ARGV[2])
             redis.call('LTRIM', KEYS[4], -1024, -1)
             return 1
-            """.getBytes(StandardCharsets.UTF_8);
+            """).getBytes(StandardCharsets.UTF_8);
 
     /**
      * 数据命名空间。
@@ -314,13 +326,8 @@ public final class RedisDriverEnvelopeStore implements ZeroDataEnvelopeStore {
                 for (ConditionalWrite write : current.subList(offset, Math.min(offset + BATCH_SIZE, current.size()))) {
                     batch.add(prepareScriptWrite(write.envelope(), write.expectedVersion(), "cas"));
                 }
-                String[] buckets = batch.stream().map(ScriptWrite::indexKey).distinct().toArray(String[]::new);
-                // 目录登记与对象 CAS 并入同一 pipeline：崩溃窗口从两次独立 round-trip 收敛为单次 flush。
-                // 残余窗口：pipeline 非事务，flush 中途连接断开仍可能只提交前缀命令；
-                // 目录 key（zero:indexes:{ns:coll}）与对象 key（{ns:coll:bucket} tag）在 Cluster 下不同 slot，
-                // 无法并入同一 Lua 脚本，空桶目录由读取端 MGET null 跳过容错。
+                // pipeline 保留每项 CAS 的独立结果，批次中途失败仍可能有其他项成功。
                 try (var pipeline = client.pipelined()) {
-                    pipeline.sadd(collectionIndexKey(), buckets);
                     List<redis.clients.jedis.Response<Object>> replies = new ArrayList<>(batch.size());
                     for (ScriptWrite write : batch) replies.add(pipeline.eval(SAVE_IF_VERSION_SCRIPT, write.keys(), write.args()));
                     pipeline.sync();
@@ -337,9 +344,9 @@ public final class RedisDriverEnvelopeStore implements ZeroDataEnvelopeStore {
     private ScriptWrite prepareScriptWrite(final ZeroDataEnvelope envelope, final long expected, final String mode) {
         RedisDataSnapshot snapshot = RedisDataSnapshot.fromEnvelope(envelope, keyStrategy, envelopeCodec);
         RedisDataJournalEntry entry = RedisDataJournalEntry.put(envelope, envelopeCodec);
-        return new ScriptWrite(snapshot.indexKey(),
+        return new ScriptWrite(
                 List.of(bytes(snapshot.dataKey()), bytes(versionKey(snapshot.id())), bytes(snapshot.indexKey()),
-                        bytes(snapshot.journalKey())),
+                        bytes(snapshot.journalKey()), bytes(collectionIndexKey())),
                 List.of(bytes(String.valueOf(expected)), bytes(String.valueOf(envelope.version())), snapshot.envelopeBytes(),
                         bytes(snapshot.id()), journalEntryCodec.encode(entry), bytes(mode)), entry);
     }
@@ -379,39 +386,17 @@ public final class RedisDriverEnvelopeStore implements ZeroDataEnvelopeStore {
     }
 
     /** 内部已编码脚本项，不暴露可变字节数组。 */
-    private record ScriptWrite(String indexKey, List<byte[]> keys, List<byte[]> args, RedisDataJournalEntry entry) { }
+    private record ScriptWrite(List<byte[]> keys, List<byte[]> args, RedisDataJournalEntry entry) { }
 
     private boolean write(final ZeroDataEnvelope current, final long expectedVersion, final String mode) {
-        RedisDataJournalEntry entry = RedisDataJournalEntry.put(current, envelopeCodec);
         try {
-            RedisDataSnapshot snapshot = RedisDataSnapshot.fromEnvelope(current, keyStrategy, envelopeCodec);
-            // 目录登记与对象 CAS 并入同一 pipeline，与批量路径同模式；崩溃窗口收敛为单次 flush。
-            // 目录 key 与对象 key 在 Cluster 下不同 slot，无法并入同一 Lua 脚本；
-            // 残余 flush 中途断开窗口留下的空桶目录由读取端 MGET null 跳过容错。
-            Object result;
-            try (var pipeline = client.pipelined()) {
-                pipeline.sadd(collectionIndexKey(), snapshot.indexKey());
-                redis.clients.jedis.Response<Object> reply = pipeline.eval(
-                        SAVE_IF_VERSION_SCRIPT,
-                        List.of(
-                                bytes(snapshot.dataKey()),
-                                bytes(versionKey(snapshot.id())),
-                                bytes(snapshot.indexKey()),
-                                bytes(snapshot.journalKey())),
-                        List.of(
-                                bytes(String.valueOf(expectedVersion)),
-                                bytes(String.valueOf(current.version())),
-                                snapshot.envelopeBytes(),
-                                bytes(snapshot.id()),
-                                journalEntryCodec.encode(entry), bytes(mode)));
-                pipeline.sync();
-                result = reply.get();
-            }
+            ScriptWrite write = prepareScriptWrite(current, expectedVersion, mode);
+            Object result = client.eval(SAVE_IF_VERSION_SCRIPT, write.keys(), write.args());
             if (!(result instanceof Number number) || (number.longValue() != 0L && number.longValue() != 1L)) {
                 throw ZeroException.of(DataErrorCode.WRITE_FAILED, "unexpected redis save result", null);
             }
             boolean saved = ((Number) result).longValue() == 1L;
-            if (saved) appendLocal(entry);
+            if (saved) appendLocal(write.entry());
             return saved;
         } catch (RuntimeException ex) {
             throw ZeroException.of(DataErrorCode.WRITE_FAILED, "redis conditional write failed", ex);

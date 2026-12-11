@@ -17,4 +17,6 @@ public record LoginRequest(String accountId, String token, String traceId) {
         RpcInputs.text(token, "token");
         RpcInputs.text(traceId, "traceId");
     }
+    /** 日志摘要隐藏认证材料与身份数据。 */
+    @Override public String toString() { return "LoginRequest[redacted]"; }
 }

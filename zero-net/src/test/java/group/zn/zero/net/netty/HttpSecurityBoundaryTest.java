@@ -81,7 +81,13 @@ class HttpSecurityBoundaryTest {
             channel.runPendingTasks();
             while (!businessTasks.isEmpty()) businessTasks.remove().run();
             channel.writeInbound(new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/"));
-            businessTasks.remove().run();
+            var now = Instant.now();
+            var workerContext = new SecurityContext("worker", now, now.plusSeconds(60), "http",
+                    "peer", "trusted", "trace", "corr", Set.of(), Map.of());
+            SecurityContextBridge.with(workerContext, () -> {
+                businessTasks.remove().run();
+                assertEquals(workerContext, SecurityContextBridge.current().orElseThrow());
+            });
             channel.runPendingTasks();
             assertEquals(List.of("alice", "bob", "anonymous"), subjects);
             assertTrue(SecurityContextBridge.current().isEmpty());

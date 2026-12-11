@@ -48,7 +48,7 @@ PowerShell 7 在仓库根目录执行：
 .\examples\multi-server-player\scripts\verify-external.ps1
 ```
 
-脚本使用独立 Compose 项目，部署配置、日志与环境记录默认写入 `M:\docker_space\containers\<项目名>`。运行前核验本机 Docker 引擎磁盘位置与端口。使用本地已有版本镜像；模板仅绑定 loopback，不启用业务认证。
+脚本使用独立 Compose 项目，部署配置、日志与环境记录默认写入 `L:\docker_space\containers\<项目名>`。运行前核验本机 Docker 引擎磁盘位置与端口。使用本地已有版本镜像；模板仅绑定 loopback，不启用业务认证。
 
 默认端口：Kafka 19092、Nacos HTTP 18848/gRPC 19848、MongoDB 27018、Redis 16379。已有监听时直接报错，不停止其他服务。脚本会编译并通过独立 JVM 运行探针，避免 SDK 全局线程与 Maven classloader 的退出冲突。
 

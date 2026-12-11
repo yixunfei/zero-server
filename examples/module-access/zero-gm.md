@@ -22,6 +22,10 @@ GM DSL、dry-run、审批和审计。
 
 真实 REST 适配到授权/审批/幂等/审计链，但使用本地身份 fixture 和内存请求，不监听 HTTP 端口。
 
+将认证主体、授权和审计端口接到执行器。指令失败后先看业务提交状态；若提交结果未知，应通过收据确认，再决定是否重试。
+
+实现入口见 [GmCommandExecutor.java](../../zero-gm/src/main/java/group/zn/zero/gm/GmCommandExecutor.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/gm/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [GmCommandExecutorTest.java](../../zero-gm/src/test/java/group/zn/zero/gm/GmCommandExecutorTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

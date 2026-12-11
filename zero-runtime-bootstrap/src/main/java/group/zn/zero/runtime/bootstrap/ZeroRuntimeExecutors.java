@@ -1,6 +1,7 @@
 package group.zn.zero.runtime.bootstrap;
 
 import group.zn.zero.core.error.ZeroException;
+import group.zn.zero.core.error.SystemErrorCode;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executor;
@@ -68,6 +69,10 @@ public final class ZeroRuntimeExecutors implements AutoCloseable {
     private final java.util.Map<String, java.util.concurrent.ScheduledExecutorService> timers = new java.util.LinkedHashMap<>();
     /** 关闭后禁止再创建计时资源。 */
     private boolean closed;
+    /** 首次关闭已经返回成功或失败，始终在本对象监视器下读写。 */
+    private boolean closeCompleted;
+    /** 原始关闭失败；重复调用不得把失败改成正常返回。 */
+    private Throwable closeFailure;
 
     private ZeroRuntimeExecutors(
             final Executor logicExecutor,
@@ -304,19 +309,38 @@ public final class ZeroRuntimeExecutors implements AutoCloseable {
     public Duration closeTimeout() { return closeTimeout; }
 
     /**
-     * 先排空 timer 再关闭工作执行域；线程安全，重复请求幂等，不关闭借用执行器。
+     * 先排空 timer 再关闭工作执行域；线程安全，不关闭借用执行器。
      * 已开始的 timer 可完成最后一次 IO 提交；总等待使用一个单调预算。
-     * @throws ZeroException 中断或关闭失败时抛出，其他资源仍尝试关闭；中断标志恢复。
+     * 正常返回表示自有执行器已实际终止，成功后重复调用幂等；关闭进行中重复调用快速拒绝。
+     * 超时不强杀仍运行的任务；失败后重复调用以新异常保留首次失败为原因，不再等待或重置累计预算。
+     * 每次包装独立，避免显式 close 失败后 try-with-resources 的隐式 close 发生异常自抑制。
+     * @throws ZeroException 关闭进行中、中断、超时或关闭失败；其他资源仍尝试关闭，中断标志恢复。
      */
     @Override
     public void close() {
         List<ExecutorService> timerServices;
         synchronized (this) {
-            if (closed) return;
+            if (closed) {
+                if (!closeCompleted) {
+                    throw ZeroException.of(SystemErrorCode.SYSTEM_ERROR, "runtime executor close already in progress", null);
+                }
+                if (closeFailure != null) {
+                    throw ZeroException.of(closeFailure instanceof ZeroException original
+                            ? original.errorCode() : SystemErrorCode.SYSTEM_ERROR,
+                            "runtime executor close previously failed", closeFailure);
+                }
+                return;
+            }
             closed = true;
             timerServices = new java.util.ArrayList<>(timers.values());
         }
-        new ExecutorShutdown(closeTimeout).close(timerServices, ownedServices);
+        try { new ExecutorShutdown(closeTimeout).close(timerServices, ownedServices); }
+        catch (RuntimeException | Error failure) {
+            synchronized (this) { closeFailure = failure; }
+            throw failure;
+        } finally {
+            synchronized (this) { closeCompleted = true; }
+        }
     }
 
     private static void requireTimeout(final Duration timeout) {

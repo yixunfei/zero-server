@@ -30,6 +30,42 @@ class DurablePersistenceServiceTest {
     /** 每个测试独占目录。 */
     @TempDir Path directory;
 
+    /** 执行器暂时拒绝关闭任务时，保持封准入，恢复后允许再次关闭释放文件锁。 */
+    @Test void rejectedCloseCanBeRetriedAfterExecutorRecovers() throws Exception {
+        var reject = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (var io = Executors.newSingleThreadExecutor()) {
+            var service = service(new InMemoryEnvelopeStore(), task -> {
+                if (reject.get()) throw new java.util.concurrent.RejectedExecutionException();
+                io.execute(task);
+            });
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> service.closeAsync().toCompletableFuture().get(2, TimeUnit.SECONDS));
+            reject.set(false);
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> submit(service, "op", envelope(1, 1)));
+            service.closeAsync().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            try (var reopened = new LocalDurableJournal(directory, 1_000_000, 100)) {
+                assertTrue(reopened.records().isEmpty());
+            }
+        }
+    }
+
+    /** 字节预算只容一个快照时，仍可原子替换其处理结果并在重启后确认。 */
+    @Test void acceptedIntentCanFinishWhenTwoCopiesDoNotFit() {
+        var large = new ZeroDataEnvelope("game", "players", "p", 1, 1, 1, 1, new byte[640]);
+        var intent = new DurableRecord("001", "players", 0, large, DurableRecord.State.PENDING, 0, 0, "");
+        try (var journal = new LocalDurableJournal(directory, 1024, 2)) {
+            journal.append(intent);
+            var other = new DurableRecord("002", "players", 0, large, DurableRecord.State.PENDING, 0, 0, "");
+            assertThrows(ZeroException.class, () -> journal.append(other));
+            journal.append(intent.result(DurableRecord.State.APPLIED, 1, 0, ""));
+        }
+        try (var journal = new LocalDurableJournal(directory, 1024, 2)) {
+            assertEquals(1, journal.records().size());
+            assertEquals(DurableRecord.State.APPLIED, journal.find("001").state());
+            assertEquals(1, journal.acknowledgeThrough("001"));
+        }
+    }
+
     /** v1 日志的记录帧无需迁移即可恢复；写入 v2 水位前仍保持原有读取兼容。 */
     @Test void legacyV1JournalRemainsReadable() throws Exception {
         var record = new DurableRecord("legacy", "players", 0, envelope(1, 1), DurableRecord.State.APPLIED, 0, 0, "");

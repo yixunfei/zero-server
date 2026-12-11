@@ -11,7 +11,12 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Explicit monitor bindings and lazy local providers. */
+/**
+ * Explicit monitor bindings and lazy local providers.
+ *
+ * <p>MonitorRuntimeComponent.module 提供 MONITOR_RUNTIME 绑定。
+ * 组合根负责安排采样周期；业务复用该实例的 registry，避免指标分散在多个注册表。</p>
+ */
 public final class MonitorRuntimeComponent {
     public static final ComponentKey<MonitorRuntime> MONITOR_RUNTIME = ComponentKey.single(
             StandardRuntimeCapabilityModel.MONITOR_RUNTIME, MonitorRuntime.class);

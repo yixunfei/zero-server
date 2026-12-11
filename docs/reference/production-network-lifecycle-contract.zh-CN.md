@@ -265,3 +265,11 @@ KCP 现由独立 `zero-net-kcp` 实现，复用 TCP 登录身份但拥有独立�
 `NetworkTuning` 的 `maxOrderedInboundFrames`/`maxOrderedInboundBytes` 默认 1024/16MiB，仅用于开启 preserveTcpFrameOrder 的 TCP 连接，包含当前 handler 和等待响应完成的帧。每帧计 payload + extension + 128 字节，超限 INBOUND_OVERFLOW 并关闭；production lifecycle 原有更严格限制继续生效。`withOrderedInboundLimits` 可设置预算。
 
 `NettyConnection.close` 失败改用 CONNECTION_CLOSE_FAILED，出站 OUTBOUND_OVERFLOW 的诊断区分静态超限与暂时预算耗尽。启动失败尽力清理自有 IO，借用组仍归组合根所有。详见 [B4 迁移](../migrations/20261008-audit-b4.zh-CN.md)。
+
+## 2026-11-06 F05 当前接口及验收边界
+
+NetworkTuning三个入站预算API现为maxInboundFrames/maxInboundBytes/withInboundLimits，默认仍为1024帧/16MiB，控制TCP顺序/并发与WebSocket业务请求从准入、排队到响应写完成的保留量；不扩大协议最大帧。此前B4段落记录原时点名称，不作为当前接口使用说明。ServerOptions.frameRequestTimeout/withFrameRequestTimeout明确TCP/WS完整应用请求总期限，默认10000毫秒、1–300000整毫秒；HTTP保持其独立期限，UDP/KCP不宣称接通。
+
+原始RequestDeadline通过ServerFrameHandler三参方法传递；异步封装不能只保留两参方法引用。业务执行和观察完成、真实响应write/flush是不同责任，REQUEST_TIMEOUT不能作为未执行或自动重试依据。生产鉴权期间缓存与replay检查已保持期限，握手控制帧保持原初始化阶段。
+
+production应用帧现于鉴权/replay安全队列前取得同一个NettyInboundRequests.Request并移交业务，避免预算旁路或重复计时。观察结束不等于真实replay完成，trackActual保持额度至其实际stage完成。Q10失败复现与修复后原quality174/独立25匹配证据见plan027/M14/request-deadline。F07已验证EventLoop实际终止后晚回调释放owner、保留失败且不跨线程执行状态机；真实TCP顺序/并发及production认证/replay受控交汇见M14/activity-close。该有限验证不代表所有provider生命周期或生产就绪。productionReady=false。

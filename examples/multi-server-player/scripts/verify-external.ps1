@@ -5,12 +5,12 @@
 需要 PowerShell 7、JDK 21、Maven 和 Docker Compose。
 默认运行后移除本次容器与网络，保留具名卷；绝不执行 down -v。
 -UseExisting 不调用 Docker、不覆盖连接变量。-Keep 保留新建环境以便调试。
-部署配置与日志默认位于 M:\docker_space；源仓库只保存模板。
+部署配置与日志默认位于 L:\docker_space；源仓库只保存模板。
 #>
 param(
     [switch]$Keep,
     [switch]$UseExisting,
-    [string]$DeploymentRoot = 'M:\docker_space\containers'
+    [string]$DeploymentRoot = 'L:\docker_space\containers'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false

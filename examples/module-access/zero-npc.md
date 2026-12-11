@@ -22,6 +22,10 @@ NPC 生命周期和 bounded tick。
 
 正式 LocalNpcZone 创建、有界 tick、行为失败事件和移除；不自动启用周期 tick，通知失败不回滚已提交状态。
 
+把生成、销毁、tick 提交到同一区域 lane，在 lane 以外读取快照。决策和通知回调应尽快返回；通知异常不会回滚已经提交的区域状态。
+
+实现入口见 [LocalNpcZone.java](../../zero-npc/src/main/java/group/zn/zero/npc/LocalNpcZone.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。首次运行或框架源码变化后先执行 `mvn -B -ntp -DskipTests install`。
@@ -31,7 +35,5 @@ mvn -B -ntp -f examples/module-recipes/npc/pom.xml test exec:java
 ```
 
 `main` 输出不可变结果并退出，测试验证关键状态与拒绝路径。更底层的原契约入口仍可参考 [NpcRuntimeTest.java](../../zero-npc/src/test/java/group/zn/zero/npc/NpcRuntimeTest.java)。
-
-线程、状态和资源归属见代码注释与场景 README；业务不自行创建线程池，Actor/事件回调不阻塞等待同 lane。
 
 相关入口：[七类接入示例](../module-recipes/README.md)、[全部模块卡片](README.md)、[模块图](../../docs/module-map.md)。

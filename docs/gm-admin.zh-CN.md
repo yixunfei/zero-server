@@ -1,5 +1,9 @@
 # GM 与后台接入
 
+## 2026-10-25 本机维护开关生成
+
+gm.maintenance-local-v1已接通独立Netty回环HTTP、两个环境Bearer身份、approve/set命令、精确一次性双人审批、dry-run、维护CAS、内存幂等、脱敏文件审计与/probe/traffic。Flutter/CLI共用准入；不等于完整生产后台。见[指南](guides/gm-generation.zh-CN.md)和[迁移](migrations/20261025-gm-generation.zh-CN.md)。
+
 ## 2026-10-07 命令目标与审批绑定
 
 `GmOperationEndpoint` 先解析一次命令，按 `targetParameterName` 找到实际实参，与请求 `target` 精确比较；不一致拒绝并记录脱敏 `TARGET_MISMATCH`。无固定目标参数的命令仍使用请求目标。授权和后续 handler 使用同一解析结果。
@@ -71,7 +75,7 @@ DSL 使用路径和位置参数，例如 `/mail send playerId itemId count`。�
 mvn -B -ntp -pl zero-gm,zero-gm-rest -am test
 ```
 
-当前测试覆盖命令解析、授权拒绝、统一入口、审计分页、幂等与紧急授权的内存语义，以及 REST 请求处理边界。真实 listener、身份源、持久审批/审计、Kafka 重投和恢复仍需专项验证，见[路线图 P0-4](optimization-roadmap.zh-CN.md)。
+当前测试覆盖命令解析、授权拒绝、统一入口、审计分页、幂等与紧急授权的内存语义，以及 REST 请求处理边界。真实 listener、身份源、持久审批/审计、Kafka 重投和恢复仍需专项验证，按[原型生成路线中的旧计划接续规则](planning/prototype-roadmap.zh-CN.md)评估，旧 P0-4 不再表示当前优先级。
 
 ## REST 输入与响应（2026-10-08）
 
@@ -102,3 +106,12 @@ REST 适配器仍不创建 listener、TLS、认证或授权 provider。未预期
 ## 安全上下文过期（2026-10-08）
 
 `SecurityContext` 不再是 record，而是不可变 final class。创建时按验证时钟计算剩余寿命并建立本地 `System.nanoTime()` 上限；`expired(Instant)` 仍保留跨机绝对时间检查，但墙钟回拨不会让已耗尽的本地预算复活。KCP 等本地派生上下文必须调用 `withTransport` 共享同一到期状态。签名元数据验证以收到时间建立本地预算，签发时间晚于收到时间直接拒绝。该 0.x API 变化需要重新编译依赖。
+
+
+本机运维固定组合 `ops.local-v1` 的生命周期为 GM 业务/审批/CAS 准入关闭 → monitor 采样/发布/监听和执行域关闭 → GM 网络和执行域关闭。Netty 5 秒、GM 3 秒、monitor 累计 3 秒为等待预算，不是进程硬退出期限；维护 ON 不改变 monitor ready。审计与进程内状态语义沿用独立 GM。见[组合指南](guides/local-operations-generation.zh-CN.md)。
+
+## 配置运维组合（2026-10-25）
+
+配置组合仅显式注入 gm.config.write / gm.config.approve，配置与维护审批用途隔离。GET /gm/config 和 /gm/config/tasks 在审计写隔离后仍要求认证并返回业务事实和故障头，避免未知结果盲重试。
+
+详见 docs/guides/config-operations-generation.zh-CN.md 与 tasks/archive/20261025-config-live-operations/VERIFY.md。

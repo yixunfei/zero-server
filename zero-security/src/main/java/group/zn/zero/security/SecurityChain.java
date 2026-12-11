@@ -2,7 +2,12 @@ package group.zn.zero.security;
 
 import java.util.Objects;
 
-/** Transport-neutral security chain mode and explicit composition contract. */
+/**
+ * Transport-neutral security chain mode and explicit composition contract.
+ *
+ * <p>组合根用 SecurityChain.production 提供认证、防重放及 TLS 材料。
+ * 测试需要默认拒绝访问时可直接选 failClosed。</p>
+ */
 public record SecurityChain(
         AuthenticationProvider authentication,
         ReplayProtection replayProtection,

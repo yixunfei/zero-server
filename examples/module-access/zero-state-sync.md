@@ -21,6 +21,10 @@ snapshot/delta 和 baseline。
 从 [AoiStateSyncDemo.java](../aoi-state-sync/src/main/java/group/zn/zero/examples/aoisync/AoiStateSyncDemo.java) 的 **runFlow** 开始。保留完整示例或测试中的 imports、依赖和资源关闭逻辑。
 上述单模块坐标用于选择能力；复制整个场景时请同时参考它的 POM，按实际组合声明其他模块。
 
+按场景和观察者保存各自的基线。消费端检查 accept 的结果，缺少相应基线时应请求新快照；观察者退出时调用 remove 释放状态。
+
+实现入口见 [InMemoryStateSync.java](../../zero-state-sync/src/main/java/group/zn/zero/statesync/InMemoryStateSync.java)。
+
 ## 验证
 
 在仓库根目录使用 JDK 21、Maven 3.9+。独立 examples 首次运行前先执行 `mvn -B -ntp -DskipTests install` 安装当前框架依赖。
@@ -30,7 +34,5 @@ mvn -B -ntp -f examples/aoi-state-sync/pom.xml test exec:java
 ```
 
 本入口不需要外部中间件。验证通过只代表这里展示的本地流程或契约。
-
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
 
 相关入口：[根示例索引](../README.md)、[模块图](../../docs/module-map.md)。

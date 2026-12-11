@@ -29,15 +29,15 @@ public final class LocalGameFlow {
         dispatcher.registerGameLoginEventBOAsync(business);
         dispatcher.registerGameEnterSceneEventBOAsync(business);
         dispatcher.registerGameMoveEventBOAsync(business);
-        var login = GeneratedProtocolDispatcher.endpointGameLoginEventBOlogin(
+        var login = GeneratedProtocolDispatcher.__LOGIN_ENDPOINT_METHOD__(
                 request -> business.login(request).thenApply(LocalGameFlow::loginResult),
-                ProtocolIds.GAME_LOGIN_RESULT_PROTOCOL, GameLoginResultProtocolDTOCodec.INSTANCE);
-        var enter = GeneratedProtocolDispatcher.endpointGameEnterSceneEventBOenterScene(
+                ProtocolIds.GAME_LOGIN_RESULT_PROTOCOL, __LOGIN_RESPONSE_PAYLOAD_CODEC__);
+        var enter = GeneratedProtocolDispatcher.__ENTER_ENDPOINT_METHOD__(
                 request -> business.enterScene(request).thenApply(LocalGameFlow::sceneResult),
-                ProtocolIds.GAME_SCENE_RESULT_PROTOCOL, GameSceneResultProtocolDTOCodec.INSTANCE);
-        var move = GeneratedProtocolDispatcher.endpointGameMoveEventBOmove(
+                ProtocolIds.GAME_SCENE_RESULT_PROTOCOL, __SCENE_RESPONSE_PAYLOAD_CODEC__);
+        var move = GeneratedProtocolDispatcher.__MOVE_ENDPOINT_METHOD__(
                 request -> business.move(request).thenApply(result -> sceneResult(result.currentState())),
-                ProtocolIds.GAME_SCENE_RESULT_PROTOCOL, GameSceneResultProtocolDTOCodec.INSTANCE);
+                ProtocolIds.GAME_SCENE_RESULT_PROTOCOL, __SCENE_RESPONSE_PAYLOAD_CODEC__);
         endpoints = java.util.Map.of(ProtocolIds.GAME_LOGIN_PROTOCOL, login::handle,
                 ProtocolIds.GAME_ENTER_SCENE_PROTOCOL, enter::handle, ProtocolIds.GAME_MOVE_PROTOCOL, move::handle);
     }
@@ -45,20 +45,21 @@ public final class LocalGameFlow {
     /** @param id 协议 ID。 @param codec 编码器。 @param request 请求。 @param <T> 请求类型。
      * @return 业务实际完成结果，不代表仅已接收；无阻塞。编码失败向调用者传播。 */
     public <T> CompletionStage<Object> dispatch(final int id, final ZeroPayloadCodec<T> codec, final T request) {
-        try (ZeroWriter writer = new ZeroWriter()) {
-            codec.write(writer, request);
-            return dispatch(id, writer.toByteArray());
-        }
+__REQUEST_DISPATCH_BODY__
     }
 
     /** @param id 协议 ID。 @param payload 请求字节。 @return 实际完成阶段；解析/同步/异步失败统一传播，不阻塞。 */
     public CompletionStage<Object> dispatch(final int id, final byte[] payload) {
-        return dispatcher.dispatchAsync(id, payload);
+        return dispatcher.__DISPATCH_METHOD__(id, payload);
     }
 
     /** 帧入口返回生成 DTO 的真实业务结果；不阻塞，错误沿用标准错误帧。
      * @param frame 请求帧。 @return 完成后的响应帧；线程安全。 */
     public CompletionStage<ProtocolFrame> handle(final ProtocolFrame frame) {
+__FRAME_HANDLE_BODY__
+    }
+
+    private CompletionStage<ProtocolFrame> handleEndpoint(final ProtocolFrame frame) {
         var endpoint = endpoints.get(frame.protocolId());
         return endpoint == null ? java.util.concurrent.CompletableFuture.completedFuture(
                 group.zn.zero.protocol.ProtocolErrorFrames.response(frame,

@@ -13,7 +13,12 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Explicit cache bindings and lazy local providers. */
+/**
+ * Explicit cache bindings and lazy local providers.
+ *
+ * <p>用 CacheRuntime.module 装配本地缓存，通过 CACHE_SERVICE 绑定消费。
+ * 需要跨进程共享数据时另选远端实现，并为存储值指定双方一致的编码。</p>
+ */
 public final class CacheRuntime {
 
     public static final ComponentKey<CacheService<Object, Object>> CACHE_SERVICE = cacheKey();

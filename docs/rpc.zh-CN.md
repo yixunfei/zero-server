@@ -1,5 +1,65 @@
 # RPC 设计
 
+`RpcWorkScope` 将执行器排队和返回的实际工作阶段纳入同一有界名额，借用执行器，不创建线程。`submit` 返回独立观察阶段，观察者取消或提前 complete 不释放仍在执行的工作；`stop` 关闭新准入并给出真实排空屏障，不硬取消远端提交。调用方负责把路由、签名、发送及必要查询放进同一实际阶段，并在各阶段检查原总期限，不能以观察超时的 future 代替实际工作完成。捕获的可信身份只在 action 调用期间恢复，异步续段仍须显式传递上下文。
+
+默认停止/满额分别返回 `ZERO-RPC-CLOSED` / `ZERO-RPC-OVERLOADED`；既有 OwnerRpcClient/Receiver 显式保留原 ownership 错误码，包内 OwnerRpcWork 已由共用实现替代。生成 ServiceRemoteRuntime 按来源服务共用 `runtime.rpc.maxInflight`，请求期限从进入该范围前起算，排队不会重新获得完整期限；入站验证/实际业务预算仍分别由既有接收门和服务执行域承担。此接线不表示自定义有主状态调用已经接通，验收边界见 plan027。
+
+owner未知结果可用公开OwnerPrototypeReceipts.lookup或生成主类receipt命令只读核对；只查询已有PG收据，不重发命令、不依赖活owner/Kafka/发现，不建表。CONFIRMED为历史已提交；UNOBSERVED可能仍在途或已归档，不能解释为未执行。DB故障明确失败，调用方仍须授权资源代际。迁移/范围见20261105说明，实际证据commit-receipts。
+
+C06-C owner请求现在由RpcRequestAssertion绑定精确路由/载荷/期限，OwnerPrototypeRuntime通过RpcRequestGate验证并保留原单调预算到实际提交。旧仅身份签名的客户端须同步升级；原quality、独立工程及真实Kafka/PostgreSQL有限复验已通过；迁移和精确错误码变化见20261105迁移，证据owner-boundary/result.md。不能将此修复当作自定义owner生成完成。
+
+## 2026-11-07 owner调用总期限
+
+`OwnerRpcClient` 的配置timeout从commit入口起算，包含执行器排队、权威路由和发送；原签名保留，0.x计时语义收紧。`commit(command, traceId, remainingBudget)` 取上游剩余预算与配置较小值，生成入口 `OwnerPrototypeRuntime.commit(command, remainingBudget)` 同步透传。零剩余是已过期，负数非法。排队执行前及路由后检查单调剩余时间，RpcRequest携带不续期的绝对截止；本机墙钟回退不刷新预算。不会硬中断正在执行的同步路由IO，provider仍须有自己的连接/请求预算；不创建计时线程、不取消实际工作、不自动重试。超时/取消仍保留原操作查询责任。相关原quality和独立输出证据见plan027 C06-C，不等于完整自定义owner装配已完成。
+
+## 2026-11-06 查询启动参数（Goal027实施中）
+
+查询运行参数由不可变`QueryRuntimeOptions`表达。默认请求3000ms、caller等待与provider实际业务各64、排空5000ms、每资源关闭5000ms；原构造/加载重载仍取默认值。新生成入口必须先读`/rpc-runtime.properties`，严格验证完整键集/范围后才取得Kafka资源。外部`QuerySettings`身份材料格式不变。蓝图项目默认和服务覆盖、单位/来源、有效计划预算共用一个解析器，网络handler预算与RPC实际业务额度分别计算。
+
+调用入口本地等待与远端总期限交汇仍是结果可能未知，默认不自动重试，不隐式回退；本地等待先到期明确报告REQUEST_TIMEOUT，中断恢复标记供清理观察。取消等待不保证远端未执行。重复close保留首次失败，自动追踪出口在晚业务完成后可通过后续显式close补清理，不能以第二次close无声成功掩盖首次失败。
+
+显式选择 `runtime.rpc.retry.enabled` 后，共享客户端只对声明可安全重复的请求响应方法进行有限重试；最大尝试数包含首次，单次期限/指数退避/抖动都受逻辑调用总期限约束。等待退避占用逻辑名额，实际提交尚未返回时，取消不会提前释放名额。owner借用受管IO与计时器，关闭阻止新尝试。`RpcResult.attempts()` 保留尝试数和未知结果次数，成功也不清除此前未知结果；已选追踪记录固定有界计数，不输出业务载荷。
+
+重试只接受REQUEST_TIMEOUT或传输明确分类的TRANSIENT_TRANSPORT_FAILURE；通用TRANSPORT_UNAVAILABLE可能是预算拒绝、关闭或永久故障，不自动重发。Kafka只在原生producer发送边界分类暂时错误，认证和过载保持单次。幂等标记不产生去重记录，业务写仍需稳定操作键、幂等存储和提交查询责任；当前QueryService示例为只读。Kafka自身发布预算/协议级重试和应用尝试不是同一层，调用方取消不保证已提交的producer任务停止；接收方继续拒绝过期请求。真实Kafka交汇和剩余连接/发布预算仍在本轮矩阵内。
+
+可选有界诊断按当前启动快照取得资源，默认不创建出口或额外线程。生成配置/独立构建/本进程扩展已验，真实Kafka双JVM和全部固定连接预算仍待验；默认值不是生产容量/SLO。具体范围、迁移与证据见[本轮迁移](migrations/20261105-demand-driven-architecture.zh-CN.md)及plan027/M19。
+
+
+## 2026-10-31 查询业务装配与排空
+
+`zero-rpc-query` 允许 `QueryRuntime(config, QueryService)` 和 `QueryMain.main(args, service)` 注入只读异步实现。默认回显、身份/ACL、关联、3 秒期限和静态路由保持；业务不接触 broker/执行器。provider 关闭停止准入，最多等待真实业务 5 秒，再释放传输与线程；超时/中断保留因果并继续清理。caller 关闭终结本地等待，远端结果可能未知。取消 provider 观察阶段不提前释放或泄漏真实容量。
+
+生成样本、资源所有权、质量门禁和迁移方式见[查询装配迁移](migrations/20261031-service-query-assembly.zh-CN.md)，实际验证见[plan004](../plans/plan004-多服务调用与来源装配.md)。普通查询不获得 owner 写权限，也不强制发现服务。
+
+## 可选有主资源命令（2026-10-28）
+
+zero-ownership-rpc 是独立的 request/response 写命令桥接，不修改既有轮询 Actor 路由或 oneway 语义。OwnerRpcRouteResolver 先读权威资源路由，再从服务快照精确选择 processId/incarnation；缺失、歧义、endpoint 不符或共享请求 topic 均拒绝。静态规则与 Nacos 发现只负责端点，不能授权 owner。
+
+请求携带 resourceType/id/generation、process/incarnation/epoch、requestId、CAS 和 UTF-8 状态。每 incarnation 独占 request topic；接收端重新校验资源、身份、权限/期限与权威 lease，存储仍在同一 PostgreSQL 事务锁租约、校验 fence、CAS 和保存收据。提交后才返回 CommitResult；同请求可显式重放原结果，旧 fence 先于重放被拒绝。
+
+OwnerRpcClient/Receiver 使用借用的受管 IO 执行器与有界在途，副本取消不释放真实工作容量；超时结果未知，没有自动重试、fallback、跨调用 FIFO 或硬取消。OwnerLeaseSession 显式 acquire/claim，恢复后发布；失租关闭准入。组合与精确限制见[生成指南](guides/owner-state-generation.zh-CN.md)和[0.x 迁移](migrations/20261028-owner-routing-generation.zh-CN.md)。
+
+
+## 2026-10-28 受管异步游戏网关
+
+`zero-game/ManagedGameActorGateway` 为需要同步远程发现的组合提供显式入口。
+构造注入 scheduler、resolver、remote gateway、dispatch options、非内联受管
+executor 和正 maxInFlight。典型组合复用 `RpcActorRouteResolver`、
+`ServiceDiscoveryRpcServiceResolver` 和 `RpcRemoteActorGateway`，执行器由
+组合根的 `ZeroRuntimeExecutors.remoteIoExecutor()` 提供；网关不创建线程。
+
+入口只检查参数、捕获身份和取得名额；解析/发送准备进入受管域。满载与关闭不排队，
+拒绝/非法路由/空完成/异步故障以既有 Actor/System/RPC ErrorCode 明确失败。
+身份为空时显式清空工作线程作用域，结束后恢复原 scope；不伪造身份、不改变签名协议。
+
+名额在真实阶段完成时归还，调用方转换副本取消不提前归还；回调注册故障明确终止，
+不承诺撤回已开始的业务。close 非阻塞、幂等，只拒绝新准入；已准入继续完成，
+资源排空与关闭由原 runtime 负责。旧 `GameActorGateway` 本地快速路径不变。
+
+并发发现可能重排消息，不提供跨调用 FIFO；传输超时仍从发送阶段计时，发现耗时
+由 provider 自身超时约束。本入口不将 service round-robin 变成唯一 owner 路由，
+未解决 generation/incarnation/epoch 的端到端 fencing。详见[迁移说明](migrations/20261028-managed-game-actor-gateway.zh-CN.md)。
+
 ## 2026-10-10 运行时恢复边界
 
 Production Kafka RPC 的异步请求/oneway 参与运行时准入，槽位在完成阶段释放；远程故障触发降级，健康探测成功才恢复。请求超时或断连后的发送结果可能未知，不透明重发，既有 pending、至少一次消费与业务幂等要求不变。Production Nacos 注册、查询与订阅参与同一状态监测；订阅句柄关闭仍可在降级时清理。Nacos 公共接口是同步的，监测不负责把调用自动切换到 IO 线程，调用方仍须避免在 Actor/Netty 线程直接执行。
@@ -165,6 +225,9 @@ Broadcast RPC 支持两种筛选：
 - `RoundRobinRpcServiceResolver`
 
 这些模型只描述“可调用实例”和“如何选择实例”，不连接 Nacos，不发送 RPC 请求，不改变 Kafka envelope。
+轮询仅适用于任一候选均可处理的服务职责；每个完整查询（服务、版本、传输、分组、集群、健康条件）独立轮转，不能拿来决定唯一状态owner。两种resolver共享`RoundRobinRpcSelector`：默认只保留1024个查询的位置，高级构造可设1..65536，LRU淘汰只重置冷查询的位置，绝不缓存/回退旧端点。它不创建线程或连接；该预算是框架高级API参数，当前工具没有单独显示或覆盖它，不视为已完成UI参数接线。正权重只参与准入，不表示按权重分流；权重及中立发现的负载因子必须非负且有限。没有可用候选时明确失败。
+
+`OwnerRpcRouteResolver`继续从当前发现快照精确匹配权威processId/incarnation/epoch，不调用轮询选择，不因其他健康实例存在而改投写命令。发现摘除只影响之后取得的快照，不能撤销已发出的调用或证明写入未执行；超时/未知结果仍按提交查询契约恢复。
 
 `RpcDiscoveryMetadata` 约定 RPC provider 可写入服务实例 metadata 的轻量字段：
 
@@ -241,3 +304,33 @@ Kafka 发送/消费统一按 `timeoutAt <= now` 拒绝，HANDLER_STARTED observe
 envelope 编解码增加 32MiB 总量预算，保留 16MiB payload、1MiB 字符串及更严格的安全字段限制，线版本不变。此预算在字段解析前生效，不能阻止 Kafka 已经分配原始 byte[]，fetch 仍是软限制。
 
 Nacos 在途查询只有失效代际未变化时才回填 TTL 缓存，SDK IO 在缓存锁外；事件、注册/注销、健康及生命周期变化会阻止旧查询重新填充。监听失败只保留最近 256 条有序不可变快照，另提供累计/丢弃计数。详见 [B4 迁移](migrations/20261008-audit-b4.zh-CN.md)。
+
+## 认证 Kafka RPC 查询生成（2026-10-24）
+
+新增 opt-in `zero-rpc-query` 和 Dart `rpc.kafka-query-v1`。复用原有 request/response 与 envelope；只读异步 echo、4096 字节、3 秒、pending/handler 64、静态路由和独占 reply。
+
+外部 SASL_SSL/证书主机名/ACL 与方法权限共同保护调用；SecurityMetadataAssertion 不签完整请求，不能据此宣称完整消息认证。无应用自动重试；超时和取消不证明远端未执行。接口、资源、材料及验证见 [迁移](migrations/20261024-rpc-query-generation.zh-CN.md)。
+
+## 认证查询的专项验收入口（S6）
+
+从prototype-infrastructure包执行 `dart run tool/prepare_rpc_acceptance.dart <仓库> <新provider目录> <新caller目录>`，准备独立工程和用户自有QueryService/caller；两端分别按README构建quality并复制runtime依赖。再以显式配置运行 `dart run tool/run_rpc_acceptance.dart <settings.json> <新证据目录>`。
+
+工具只读外部材料，不初始化或续签账户，不自动启动Kafka。显式选择故障目标才校验本机context、完整容器ID及Compose身份并pause/unpause；正常和异常均记录来源、角色、命令、退出码及脱敏日志，未提供的场景保持未执行。慢请求证明caller超时后provider仍在途，恢复使用同一caller发起不同的新查询，未增加产品自动重试。取消只回收本次PID并恢复本次暂停目标。
+
+本次不改变运行时/生成受管文件；完整参数、准备与失败/取消边界见[工具README](../tools/prototype-builder/README.md#认证rpc专项验收s6)、[迁移](migrations/20261031-rpc-acceptance-entry.zh-CN.md)及 [plan006](../plans/plan006-认证RPC专项验收入口复用.md)。生产负载/HA、全新缓存和未提供的hostname-mismatch材料不在此次新证据内。
+
+## S7 第三方Kafka诊断
+
+认证查询的新生成组合根固定SLF4J API/simple 1.7.36，WARN/stderr，受管资源在simplelogger.properties，运行坐标与范围记入rpc-implementation。它消除NOP回退，不引入日志服务/文件或新线程；ZERO-RPC应用错误码及原有TraceId边界不变，第三方binding不自动传播框架TraceId。
+
+真实认证/TLS失败、断开恢复与原始输出安全按[S7迁移](migrations/20261031-rpc-diagnostic-logging.zh-CN.md)和 [plan007](../plans/plan007-RPC第三方诊断日志交付.md)验证。系统属性可覆盖级别，simple不承担任意用户日志脱敏；不要用DEBUG/TRACE或全量配置打印诊断秘密材料。其他profile没有因本批自动获得RPC日志依赖。
+
+### 通用服务委托的请求绑定（C06-C前置）
+
+组合层可使用zero-rpc的RpcRequestAssertion.sign/verify，将可信身份签名绑定到单个RPC请求的路由、关联、载荷、绝对期限和可选父追踪信息。摘要置于已有assertionReference，旧元数据格式不变；此入口拒绝无请求绑定的旧身份，不会自动修改已有RpcClientFactory或Kafka adapter行为。业务仍使用自己的服务接口，不能自行从客户端JSON构造可信身份。
+
+验证器必须来自受信部署配置；签名验证不等于业务权限、幂等或防重放。异步验证保留入口的单调预算并在完成时检查原期限，观察取消不取消实际验证。当前为通用跨进程装配的框架前置，生成器运行接线仍在实施，不能据此宣称任意自定义服务已远程可用。
+
+通用接收边界可使用RpcRequestGate：每服务共享验签/排队/实际工作预算，固定Route与可信主体、权限，返回显式身份及原剩余时间；stop/drained不取消实际工作，精确注册和adapter关闭由组合根拥有。KafkaRpcDeployment只负责受保护材料预检和绑定签名，不自动启动provider。KafkaRpcConnectionOptions位于zero-rpc-kafka，QueryRuntimeOptions复用该类型，0.x直接源码调用方迁移见20261105说明。Kafka消费会暂停仍有未完成批次的分区，同分区后续请求可能在broker排队至原期限；这与已经到达服务门的容量拒绝不同，不能将concurrent交付标记解释为跨批次无限并发。
+
+显式状态域调用的内部装配已使用FencedRpcPayload保持路由取得的原lease并对完整载荷签名；状态提交仍由纯Mutation和存储CAS执行。KafkaRpcInstanceTopics只管理本次启动独占owner/reply主题，共享业务主题不删除，创建未知结果仍须核对。ServiceState.bind是工厂期注册入口，receipt在调用方只读provider查原意图；真实双进程内部证据见plan027，正式准入/生成验收仍在实施，不代表完整分布式追踪接通。

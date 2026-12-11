@@ -18,6 +18,9 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -206,13 +209,11 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
                         if (exception == null) {
                             future.complete(null);
                         } else {
-                            future.completeExceptionally(KafkaRpcResourceException.create(
-                                    "send kafka rpc message failed"));
+                            future.completeExceptionally(KafkaRpcResourceException.sendFailure(exception));
                         }
                     });
         } catch (RuntimeException ex) {
-            future.completeExceptionally(KafkaRpcResourceException.sanitize(
-                    "send kafka rpc message failed", ex));
+            future.completeExceptionally(KafkaRpcResourceException.sendFailure(ex));
         }
         return future;
     }
@@ -254,6 +255,17 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
             }
             subscribeLinearized(topic, group, listener);
         }
+    }
+
+    @Override
+    public void awaitAssignment(final String topic, final String group, final Duration timeout) {
+        requireOpen();
+        var subscription = new Subscription(topic, effectiveGroup(group));
+        TopicWorker worker = workers.get(subscription);
+        if (worker == null) throw KafkaRpcResourceException.create("kafka rpc consumer is not subscribed");
+        worker.awaitAssignment(timeout);
+        requireOpen();
+        if (workers.get(subscription) != worker) throw KafkaRpcResourceException.create("kafka rpc consumer was replaced");
     }
 
     /**
@@ -661,6 +673,9 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
          */
         private final AtomicBoolean running = new AtomicBoolean(true);
 
+        /** 只供同步就绪屏障观察，不在消费线程调用任意业务回调。 */
+        private final CompletableFuture<Void> firstAssignment = new CompletableFuture<>();
+
         /**
          * consumer 线程。
          */
@@ -775,6 +790,7 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
             closeDeadline.compareAndSet(null, Objects.requireNonNull(deadline, "deadline"));
             running.set(false);
             stopping.countDown();
+            firstAssignment.completeExceptionally(KafkaRpcResourceException.create("kafka rpc consumer stopped before assignment"));
             Consumer<String, byte[]> current = consumer;
             if (current != null) {
                 try {
@@ -782,6 +798,16 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
                 } catch (RuntimeException | Error ex) {
                     throw KafkaRpcResourceException.sanitize("wakeup kafka rpc consumer failed", ex);
                 }
+            }
+        }
+
+        void awaitAssignment(final Duration timeout) {
+            try { firstAssignment.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
+            catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw KafkaRpcResourceException.create("kafka rpc consumer assignment interrupted");
+            } catch (ExecutionException | TimeoutException failure) {
+                throw KafkaRpcResourceException.create("kafka rpc consumer assignment unavailable within startup budget");
             }
         }
 
@@ -846,7 +872,7 @@ final class ApacheKafkaRpcMessageGateway implements KafkaRpcMessageGateway {
             KafkaRpcResourceException failure = null;
             consumer = current;
             try {
-                KafkaRpcConsumerBatch batch = new KafkaRpcConsumerBatch(current);
+                KafkaRpcConsumerBatch batch = new KafkaRpcConsumerBatch(current, () -> firstAssignment.complete(null));
                 current.subscribe(List.of(subscription.topic()), batch);
                 while (running.get()) {
                     batch.commitCompleted(processingBudget);

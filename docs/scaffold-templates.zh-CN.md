@@ -1,5 +1,9 @@
 # zeroServer 脚手架模板目录
 
+> 2026-10-18 产品方向说明：本页是当前脚手架参数和模板的实现参考。 项目主目标已转向[按游戏需求生成服务端原型](prototype/README.md)，新规格链路尚待实现；现有模板/示例通过不等于任意游戏需求已交付。
+
+如果希望通过问答选择项目名称、业务类型、通信、登录、存储、架构和运维能力，可使用独立的 [交互式项目向导](../tools/prototype-wizard/README.md)。向导的 CLI、REST 和 Flutter 客户端共享同一计划模型；本页的 `NewLocalGame`/`RunLocalPrototype` 仍是底层无 UI 入口。
+
 当前 checkout 支持 `--catalog <file>` 与 `--listComponents`，以及所有生成模板的 `RuntimeAssembly.main` 只读诊断入口；使用方法及升级要求见[配置与目录指南](guides/configuration-and-catalog.zh-CN.md)。
 
 本文用于回答一个更接近业务开发的问题：

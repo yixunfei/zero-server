@@ -31,6 +31,6 @@ mvn -B -ntp -f examples/modular-composition/center-logic-kafka/pom.xml clean ins
 
 本命令只构建共享契约与角色，不启动 Kafka，也不验证双 JVM RPC；真实运行按场景 README 和 scripts/VerifyCenterLogicKafka.ps1。
 
-线程与资源归属以源码注释为准；业务不自行创建线程池，远程 IO 不在 Actor/Netty 线程同步等待。
+本模块的接入约束与实现入口见[模块接入卡](../../examples/module-access/zero-rpc-kafka.md)。
 
 相关入口：[根示例索引](../../examples/README.md)、[模块图](../../docs/module-map.md)、[接入卡片](../../examples/module-access/zero-rpc-kafka.md)。

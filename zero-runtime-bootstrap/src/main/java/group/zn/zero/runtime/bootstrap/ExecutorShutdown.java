@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** 单次执行器关闭的累计预算及故障聚合；仅由关闭线程访问。 @author zn */
 final class ExecutorShutdown {
@@ -43,6 +44,12 @@ final class ExecutorShutdown {
             if (!terminated) {
                 try { service.shutdownNow(); }
                 catch (RuntimeException | Error cause) { record(cause); }
+                // shutdownNow 只请求中断，不能证明不配合任务已结束，也不能重新取得一份等待预算。
+                try {
+                    if (!service.isTerminated()) {
+                        record(new TimeoutException("runtime executor did not terminate within the shared close budget"));
+                    }
+                } catch (RuntimeException | Error cause) { record(cause); }
             }
         }
     }

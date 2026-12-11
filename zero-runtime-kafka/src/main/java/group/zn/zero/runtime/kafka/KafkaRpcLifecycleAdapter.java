@@ -142,7 +142,7 @@ public final class KafkaRpcLifecycleAdapter extends AbstractLifecycle
         RpcRequest routed = new RpcRequest(original.correlationId(), settings.replyTopic(),
                 original.serviceName(), original.methodName(), original.traceId(), original.timeoutAt(),
                 original.mode(), original.topic(), original.group(), original.partitionKey(),
-                original.securityMetadata(), original.payload());
+                original.securityMetadata(), original.payload(), original.traceParent());
         return current.request(routed);
     }
 

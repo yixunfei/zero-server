@@ -65,7 +65,7 @@ public final class __SERVER_CLASS__ {
     /**
      * Default listener host; overridden by {@code zero.net.host}.
      */
-    private static final String DEFAULT_HOST = "127.0.0.1";
+    private static final String DEFAULT_HOST = "__DEFAULT_HOST__";
 
     /**
      * Default listener port; overridden by {@code zero.net.port}; {@code 0} binds an ephemeral port.
@@ -113,13 +113,23 @@ public final class __SERVER_CLASS__ {
         arguments.get("port").ifPresent(port -> overrides.put(PORT_KEY, port));
         try (Server server = start(overrides(overrides))) {
             LogAppender appender = server.runtime().require(LogRuntime.LOG_APPENDER);
-            appender.append(log("listen", "tcp listener ready", "listen"));
-            System.out.println("tcp-server=ready|address=" + server.bindAddress()
+            appender.append(log("listen", "__WIZARD_TRANSPORT__ listener ready", "listen"));
+            System.out.println("__WIZARD_TRANSPORT__-server=ready|address=" + server.bindAddress()
                     + "|maxProtocolId=" + ProtocolIds.MAX_ID);
             if (arguments.has("once")) {
-                __CLIENT_CLASS__.SmokeResult result = __CLIENT_CLASS__.smoke(
-                        server.bindAddress(), server.runtime());
-                System.out.println(result.summaryLine());
+                if ("tcp".equals("__WIZARD_TRANSPORT__") || "none".equals("__WIZARD_TRANSPORT__")) {
+                    if (!"local-demo".equals("__WIZARD_LOGIN__")) {
+                        __CLIENT_CLASS__.verifyUnboundIdentityRejected(server.bindAddress());
+                        System.out.println("local-game-identity=unbound-rejected|selection=__WIZARD_LOGIN__");
+                        return;
+                    }
+                    __CLIENT_CLASS__.SmokeResult result = __CLIENT_CLASS__.smoke(
+                            server.bindAddress(), server.runtime());
+                    System.out.println(result.summaryLine());
+                } else {
+                    System.out.println("local-game-listener=bound-only|transport=__WIZARD_TRANSPORT__"
+                            + "|address=" + server.bindAddress());
+                }
             } else {
                 LocalGameLifecycle.await(server, server.bindAddress());
             }
@@ -140,7 +150,18 @@ public final class __SERVER_CLASS__ {
      * @throws RuntimeException when the listener cannot bind or the runtime cannot start.
      */
     public static Server start(final ZeroConfig config) {
-        Server server = new Server(config);
+        return start(config, null);
+    }
+
+    /**
+     * 启动应用显式提供的可信网络入口；入口负责验证身份并调用业务 dispatcher。
+     * @param config 监听配置；不可为空。
+     * @param authenticatedHandler 应用身份验证及分发入口；为空时非演示登录全部拒绝。
+     * @return 拥有资源的服务；调用方必须关闭；生命周期方法线程安全。
+     * @throws RuntimeException 资源构造或监听失败。
+     */
+    public static Server start(final ZeroConfig config, final ServerFrameHandler authenticatedHandler) {
+        Server server = new Server(config, authenticatedHandler);
         server.start();
         return server;
     }
@@ -218,6 +239,10 @@ public final class __SERVER_CLASS__ {
         private final IServer listener;
         /** 复用框架启停事务。 */
         private final ZeroServerTcpApplication application;
+        /** 显式注入的受信身份入口；不会由字符串配置自动创建。 */
+        private final ServerFrameHandler authenticatedHandler;
+        /** 已校验的实际监听主机，供 KCP 控制描述使用。 */
+        private final String bindHost;
 
         /** 受同步生命周期方法保护，避免主线程和 shutdown hook 重复释放。 */
         private boolean closed;
@@ -231,10 +256,12 @@ public final class __SERVER_CLASS__ {
          */
         private final AtomicInteger dispatchFailures = new AtomicInteger();
 
-        private Server(final ZeroConfig config) {
+        private Server(final ZeroConfig config, final ServerFrameHandler authenticatedHandler) {
+            this.authenticatedHandler = authenticatedHandler;
             Objects.requireNonNull(config, "config");
             String host = config.get(HOST_KEY).orElse(DEFAULT_HOST);
-            if (!host.equals("127.0.0.1") && !host.equals("::1")) {
+            this.bindHost = host;
+            if (!allowedBindHost(host)) {
                 throw new IllegalArgumentException("local prototype accepts only literal loopback addresses");
             }
             this.executors = ZeroRuntimeExecutors.singleThreaded(LOGIC_THREAD_NAME);
@@ -258,30 +285,52 @@ public final class __SERVER_CLASS__ {
 
         private IServer listener(final ZeroConfig config, final LocalGameFlow generated) {
             String host = config.get(HOST_KEY).orElse(DEFAULT_HOST);
-            if (!host.equals("127.0.0.1") && !host.equals("::1")) {
+            if (!allowedBindHost(host)) {
                 throw new IllegalArgumentException("local prototype accepts only literal loopback addresses");
             }
             int port = config.get(PORT_KEY).map(Integer::parseInt).orElse(DEFAULT_PORT);
             int maxFrameLength = config.get(MAX_FRAME_KEY).map(Integer::parseInt)
                     .orElse(DEFAULT_MAX_FRAME_LENGTH);
             Executor executor = executors.logicExecutor();
+            var listener = new ConnectionListener() {
+                @Override
+                public void onClose(final IConnection connection) {
+                    // Connections are stateless in this scaffold. Session cleanup,
+                    // reconnect windows and player binding belong to application code.
+                }
+            };
+            if ("websocket".equals("__WIZARD_TRANSPORT__")) {
+                return ServerFactory.websocket(
+                        ServerOptions.websocket(host, port).withIoThreads(1, 1)
+                                .withMaxFrameLength(maxFrameLength),
+                        new ZeroBinaryFrameCodec(), frameHandler(generated), listener, executor);
+            }
+            if ("udp".equals("__WIZARD_TRANSPORT__")) {
+                return ServerFactory.udp(
+                        ServerOptions.udp(host, port).withIoThreads(1, 1)
+                                .withMaxFrameLength(maxFrameLength),
+                        new ZeroBinaryFrameCodec(), frameHandler(generated), listener, executor);
+            }
+__KCP_LISTENER__
             return ServerFactory.tcpUnmanaged(
                     ServerOptions.tcp(host, port).withIoThreads(1, 1).withMaxFrameLength(maxFrameLength),
-                    new ZeroBinaryFrameCodec(),
-                    frameHandler(generated),
-                    new ConnectionListener() {
-                        @Override
-                        public void onClose(final IConnection connection) {
-                            // Connections are stateless in this scaffold. Session cleanup,
-                            // reconnect windows and player binding belong to application code.
-                        }
-                    },
-                    executor);
+                    new ZeroBinaryFrameCodec(), frameHandler(generated), listener, executor);
+        }
+
+        private boolean allowedBindHost(final String host) {
+            return host.equals("127.0.0.1") || host.equals("::1")
+                    || "true".equals("__ALLOW_EXTERNAL_BIND__") && host.equals("0.0.0.0");
         }
 
         private ServerFrameHandler frameHandler(final LocalGameFlow generated) {
+            if (authenticatedHandler != null) return authenticatedHandler;
             return (connection, frame) -> {
                 handled.incrementAndGet();
+                if (!"local-demo".equals("__WIZARD_LOGIN__")) {
+                    dispatchFailures.incrementAndGet();
+                    return java.util.concurrent.CompletableFuture.completedFuture(List.of(errorFrame(frame,
+                            group.zn.zero.core.error.SystemErrorCode.CONFIGURATION_ERROR.code())));
+                }
                 return generated.handle(frame).thenApply(response -> {
                     if (group.zn.zero.protocol.ProtocolFeature.ERROR.enabledIn(response.flags())) {
                         dispatchFailures.incrementAndGet();
@@ -312,6 +361,8 @@ public final class __SERVER_CLASS__ {
         public String bindAddress() {
             return application.bindAddress();
         }
+
+__KCP_CONTROL__
 
         /**
          * Returns whether the listener currently accepts connections.

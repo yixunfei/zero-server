@@ -12,7 +12,12 @@ import group.zn.zero.runtime.spi.RuntimeComponentProvider;
 import group.zn.zero.runtime.spi.RuntimeProviders;
 import java.util.List;
 
-/** Explicit protocol bindings and lazy local providers. */
+/**
+ * Explicit protocol bindings and lazy local providers.
+ *
+ * <p>ProtocolRuntime.module 提供 PROTOCOL_REGISTRY。
+ * 收发两端启动时先注册一致的协议号、版本与 codec，再允许业务处理帧。</p>
+ */
 public final class ProtocolRuntime {
     public static final ComponentKey<ProtocolRegistry> PROTOCOL_REGISTRY = ComponentKey.single(
             StandardRuntimeCapabilityModel.PROTOCOL_REGISTRY, ProtocolRegistry.class);
