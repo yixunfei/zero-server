@@ -95,7 +95,81 @@ Future<void> _open(WidgetTester tester, String name) async {
   await tester.pumpAndSettle();
 }
 
+class _History implements WorkbenchHistory {
+  final objects = <String, BlueprintDocument>{};
+  @override
+  Directory get root => throw UnimplementedError();
+  @override
+  Future<List<RecoveryEntry>> recoveries() async => [
+    for (final obj in objects.entries)
+      (
+        slot: obj.key,
+        name: obj.value.project.name,
+        modified: DateTime(2026),
+        digest: 'fixture',
+      ),
+  ];
+  @override
+  Future<BlueprintDocument> recover(RecoveryEntry entry) async =>
+      objects[entry.slot]!;
+  @override
+  Future<void> forget(String slot, {String? expected}) async {
+    objects.remove(slot);
+  }
+
+  @override
+  Future<void> saveRecovery(String slot, BlueprintDocument document) async {
+    objects[slot] = document;
+  }
+
+  @override
+  Future<WriteReceipt?> receipt(String projectId) async => null;
+  @override
+  Future<void> saveReceipt(String projectId, WriteReceipt receipt) async {}
+}
+
 void main() {
+  testWidgets('异常终止后单独恢复，另存成功才移除恢复来源，放弃退出清理本次修改', (tester) async {
+    final history = _History();
+    final store = _Drafts();
+    Widget app() => PrototypeBuilderApp(
+      fileActions: BlueprintFileActions(store: store, history: history),
+    );
+    await tester.pumpWidget(app());
+    await _rename(tester, '原稿');
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    final original = store.documents.keys.single;
+    await _rename(tester, '需要找回');
+    await tester.pump(const Duration(seconds: 2));
+    expect(history.objects.values.single.project.name, '需要找回');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await _open(tester, '需要找回');
+    expect(_current(tester).project.id, isNot(original));
+    expect(_current(tester).project.name, '需要找回');
+    store.failSave = true;
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    expect(history.objects, isNotEmpty);
+    store.failSave = false;
+    await tester.tap(find.byTooltip('保存草稿'));
+    await tester.pumpAndSettle();
+    expect(store.documents.length, 2);
+    expect(store.documents[original]!.project.name, '原稿');
+    expect(history.objects, isEmpty);
+    await _rename(tester, '准备放弃');
+    await tester.pump(const Duration(seconds: 2));
+    expect(history.objects, isNotEmpty);
+    final exit = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃更改'));
+    await tester.pumpAndSettle();
+    expect(await exit, AppExitResponse.exit);
+    expect(history.objects, isEmpty);
+  });
+
   testWidgets('焦点在名称字段时 Ctrl+S 写入当前设计，未改动时直接退出', (tester) async {
     final store = _Drafts();
     await tester.pumpWidget(
@@ -409,7 +483,10 @@ void main() {
       final snapshot = tester
           .widget<ArchitectureBoard>(find.byType(ArchitectureBoard))
           .snapshot;
-      expect(snapshot.blueprint.schemaVersion, ModuleInstanceSpec.schemaVersion);
+      expect(
+        snapshot.blueprint.schemaVersion,
+        ModuleInstanceSpec.schemaVersion,
+      );
       expect(snapshot.blueprint.architecture.allObjects, isEmpty);
     },
   );

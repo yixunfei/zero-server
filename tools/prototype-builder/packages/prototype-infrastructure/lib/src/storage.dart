@@ -10,6 +10,20 @@ import 'package:prototype_domain/prototype_domain.dart';
 import 'ports.dart';
 import 'project_writer.dart';
 
+/// 正式草稿和恢复副本共用持久化边界。
+String encodeStoredBlueprint(BlueprintDocument blueprint,
+    [BlueprintCodec codec = const BlueprintCodec()]) {
+  // 所有敏感值/schema检查先于创建目录、暂存或接触旧草稿。
+  for (final source in blueprint.artifacts) {
+    if (source.kind == SourceKind.local &&
+        source.relativeRoot != null &&
+        RegExp(r'^(?:[A-Za-z]:[\\/]|[\\/])').hasMatch(source.relativeRoot!)) {
+      throw const BlueprintStoreException('蓝图不能保存本机绝对来源路径。');
+    }
+  }
+  return codec.encode(blueprint);
+}
+
 /// 用户草稿存储。读取无写盘副作用；保存有摘要冲突检查及可恢复备份。
 /// 同进程同草稿串行，有限检查不构成跨进程文件事务；保存期间避免其他写入者。
 class JsonFileBlueprintStore implements BlueprintDraftStorePort {
@@ -74,15 +88,7 @@ class JsonFileBlueprintStore implements BlueprintDraftStorePort {
   @override
   Future<void> save(BlueprintDocument blueprint) async {
     _validateId(blueprint.project.id);
-    // 所有敏感值/schema检查先于创建目录、暂存或接触旧草稿。
-    for (final source in blueprint.artifacts) {
-      if (source.kind == SourceKind.local &&
-          source.relativeRoot != null &&
-          RegExp(r'^(?:[A-Za-z]:[\\/]|[\\/])').hasMatch(source.relativeRoot!)) {
-        throw const BlueprintStoreException('蓝图不能保存本机绝对来源路径。');
-      }
-    }
-    final bytes = utf8.encode(codec.encode(blueprint));
+    final bytes = utf8.encode(encodeStoredBlueprint(blueprint, codec));
     final key = path.normalize(path.absolute(root.path));
     final queueKey =
         '${Platform.isWindows ? key.toLowerCase() : key}/${blueprint.project.id.toLowerCase()}';

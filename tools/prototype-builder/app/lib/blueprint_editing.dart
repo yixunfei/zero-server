@@ -32,6 +32,30 @@ class ArchitectureCollectionSpec {
 class BlueprintEditing {
   const BlueprintEditing._();
 
+  /// 恢复为独立副本，只重定向明确属于原项目的作用域，保留实例及资源 ID。
+  static BlueprintDocument recoveredCopy(BlueprintDocument source, String id) {
+    final prior = source.project.id;
+    return copy(
+      source,
+      project: ProjectSpec.fromJson({...source.project.toJson(), 'id': id}),
+      configuration: [
+        for (final value in source.configuration)
+          if (value.scope == ScopeKind.project && value.scopeRef == prior)
+            ConfigValue.fromJson({...value.toJson(), 'scopeRef': id})
+          else
+            value,
+      ],
+      selections: [
+        for (final selection in source.selections)
+          if (selection.scope == ScopeKind.project &&
+              selection.scopeRef == prior)
+            Selection.fromJson({...selection.toJson(), 'scopeRef': id})
+          else
+            selection,
+      ],
+    );
+  }
+
   static BlueprintDocument copy(
     BlueprintDocument source, {
     ProjectSpec? project,

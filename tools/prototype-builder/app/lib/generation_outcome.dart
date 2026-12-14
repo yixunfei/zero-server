@@ -1,4 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:prototype_infrastructure/prototype_infrastructure.dart'
+    show WriteReceipt;
 
 import 'package:flutter/material.dart';
 import 'package:prototype_application/prototype_application.dart';
@@ -344,6 +349,14 @@ class GenerationOutcomeDialog extends StatelessWidget {
                 if (!success.planOnly)
                   _field('所选源码目录', success.repositoryDirectory!),
                 _field('输出目录', success.outputDirectory),
+                if (Platform.isWindows)
+                  TextButton.icon(
+                    key: const ValueKey('open-output-directory'),
+                    onPressed: () =>
+                        _openOutput(context, success.outputDirectory),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('打开工程目录'),
+                  ),
                 Text(success.counts),
                 const SizedBox(height: 12),
                 const Text(
@@ -364,12 +377,13 @@ class GenerationOutcomeDialog extends StatelessWidget {
                 if (success.guide case final launch?) ...[
                   const Text('未构建 · 未启动 · 未执行探针'),
                   SelectableText(launch.summary),
+                  _copyCommand(context, '构建命令', launch.build),
                   for (final command in launch.commands)
-                    _field('运行命令', command),
+                    _copyCommand(context, '运行命令', command),
                 ],
                 const Text(
                   '用户扩展文件按原保护规则保留，本次不列保留文件计数。'
-                  '结果仅保存在本次会话；关闭工具后可按上述路径复核输出。'
+                  '详细路径仅在本次会话可见。重开草稿后可在审查页核对最近的写入摘要。'
                   '生成使用的来源绑定没有覆盖当前草稿。',
                   style: TextStyle(fontSize: 12, height: 1.5),
                 ),
@@ -395,6 +409,48 @@ class GenerationOutcomeDialog extends StatelessWidget {
       ],
     );
   }
+
+  Future<void> _openOutput(BuildContext context, String location) async {
+    try {
+      final directory = Directory(location);
+      if (!await directory.exists()) throw const FileSystemException();
+      await Process.start('explorer.exe', [
+        directory.absolute.path,
+      ], mode: ProcessStartMode.detached);
+    } on Object {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法打开工程目录，请检查输出路径。')));
+      }
+    }
+  }
+
+  Widget _copyCommand(BuildContext context, String label, String value) => Row(
+    children: [
+      Expanded(child: _field(label, value)),
+      IconButton(
+        tooltip: '复制$label',
+        icon: const Icon(Icons.copy_outlined),
+        onPressed: () async {
+          try {
+            await Clipboard.setData(ClipboardData(text: value));
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(SnackBar(content: Text('已复制$label')));
+            }
+          } on PlatformException {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('剪贴板不可用，请选中命令手动复制。')),
+              );
+            }
+          }
+        },
+      ),
+    ],
+  );
 
   List<Widget> _attemptDetails(GenerationAttempt value) => [
     Text(
@@ -485,4 +541,40 @@ Future<bool> confirmProjectWrite(
         ),
       ) ??
       false;
+}
+
+/// 跨会话仅展示写入事实，不提供自动重用目录或来源的操作。
+class ArchivedReceiptCard extends StatelessWidget {
+  final WriteReceipt receipt;
+  final BlueprintDocument blueprint;
+
+  const ArchivedReceiptCard({
+    super.key,
+    required this.receipt,
+    required this.blueprint,
+  });
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '上次写入 · ${receipt.planOnly ? "计划资料包" : "运行工程"} · 蓝图 ${receipt.schemaVersion}',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          Text(
+            '${receipt.completedAt.toLocal().toString().split(".").first} · 新建 ${receipt.created} · 更新 ${receipt.updated} · 移除 ${receipt.removed} · 保留 ${receipt.unchanged}',
+          ),
+          Text(
+            receipt.matches(blueprint)
+                ? '对应当前设计。尚未复核文件、构建与运行。'
+                : '当前设计已变化。此回执只对应之前写入的版本。',
+          ),
+        ],
+      ),
+    ),
+  );
 }

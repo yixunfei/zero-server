@@ -88,6 +88,7 @@ class FileSelectorBlueprintFilePicker implements BlueprintFilePickerPort {
 /// Bridges the desktop file picker and the injected blueprint store.
 class BlueprintFileActions {
   final BlueprintStorePort store;
+  final WorkbenchHistory? history;
   final BlueprintFilePickerPort filePicker;
   final JsonFileAccessPort files;
   final BlueprintCodec codec;
@@ -95,6 +96,7 @@ class BlueprintFileActions {
 
   const BlueprintFileActions({
     required this.store,
+    this.history,
     this.filePicker = const FileSelectorBlueprintFilePicker(),
     this.files = const IoJsonFileAccess(),
     this.codec = const BlueprintCodec(),
