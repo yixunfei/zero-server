@@ -34,6 +34,45 @@ void main() {
     return jsonDecode(result.stderr as String) as Map<String, dynamic>;
   }
 
+  test(
+      'CLI confirms only the previewed output and rejects stale or malformed ids',
+      () async {
+    final input = File('${root.path}/design.json');
+    final output = Directory('${root.path}/output');
+    final design = RuntimeStarter.local.create(const BlueprintDocument(
+        project: ProjectSpec(id: 'preview-cli', name: '本地预览')));
+    await input.writeAsString(const BlueprintCodec().encode(design));
+
+    Future<Map<String, dynamic>> invoke(List<String> options, int code) async {
+      final result = await Process.run(
+          Platform.resolvedExecutable,
+          [
+            'tool/generate_service_project.dart',
+            Directory('../../../../').absolute.path,
+            output.path,
+            input.path,
+            ...options,
+          ],
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8);
+      expect(result.exitCode, code, reason: result.stderr.toString());
+      final json = code == 0 ? result.stdout : result.stderr;
+      return jsonDecode(json as String) as Map<String, dynamic>;
+    }
+
+    final plan = await invoke(['--preview'], 0);
+    final id = plan['previewId'] as String;
+    expect(id, matches(RegExp(r'^[a-f0-9]{64}$')));
+    expect(
+        (await invoke(['--expect-preview', 'invalid'], 1))['status'], 'failed');
+    expect(output.existsSync(), isFalse);
+    final written = await invoke(['--expect-preview', id], 0);
+    expect(written['createdCount'], plan['createdCount']);
+    expect(written['createdCount'], greaterThan(0));
+    final stale = await invoke(['--expect-preview', id], 1);
+    expect(stale['kind'], 'previewChanged');
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('CLI gives safe read failures before schema, source or output access',
       () async {
     final input = File('${root.path}/input.json');

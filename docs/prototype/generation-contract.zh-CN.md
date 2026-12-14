@@ -2,6 +2,8 @@
 
 ## 2026-12-14 服务生成的来源与预览
 
+服务工程的桌面确认及 CLI 的 `--expect-preview <previewId>` 都会在独占写入期间核对预览。标识关联实际输出目录、已有归属清单及文件存在状态、待写入内容和归属。任一项变化都会中止确认。命中已有来源、归属或文件冲突时保留原诊断，其余预览不一致返回 `previewChanged`。重新预览后请检查最新差异。此标识用于比较状态，相同状态可重用，不授予写入权限。直接生成命令保留原行为。
+
 桌面端按设计内容跟踪来源确认，画板布局只参与草稿保存。CLI 的 `--preview` 与写入使用同一来源检查、渲染及文件归属规则。成功预览返回 `status=preview` 和文件差异，实际写入仍重新检查。首次自动绑定与已匹配快照分别返回 `automaticFirstBinding` 和 `matchedSnapshot`。两种成功回执均保留 `runtimeVerifiedByThisCommand=false` 与 `productionReady=false`。
 
 装配结果决定外部材料键、构建和启动步骤。测试配置预检只检查必填键，隔离服务仍需实际运行。旧输入、冲突恢复、命令和复验见[0.x 迁移说明](../migrations/20261214-builder-workbench.zh-CN.md)。

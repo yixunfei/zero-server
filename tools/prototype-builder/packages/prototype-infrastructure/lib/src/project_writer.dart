@@ -9,6 +9,7 @@ import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
 import 'project_file_paths.dart';
+import 'repository_output_boundary.dart';
 
 enum ProjectEntryType { missing, file, directory, link, other }
 
@@ -156,6 +157,18 @@ class OwnershipManifest {
   }
 }
 
+/// 一次规范化后的写入目标。首次生成在建目录前及事务内复用相同的文件摘要。
+class _WriteTarget {
+  final GeneratedProject project;
+  final List<GeneratedProjectFile> files;
+  late final manifest = SafeProjectWriter._newManifest(project, files);
+  late final bytes = utf8
+      .encode(const JsonEncoder.withIndent('  ').convert(manifest.toJson()));
+  late final hash = SafeProjectWriter._hash(bytes);
+
+  _WriteTarget(this.project, this.files);
+}
+
 class SafeProjectWriter implements ProjectWriterPort {
   static const _metadataRelative = '.prototype-builder';
   static const _manifestRelative = '$_metadataRelative/ownership.json';
@@ -172,11 +185,15 @@ class SafeProjectWriter implements ProjectWriterPort {
   /// 只读预览与写入共享归属、路径和摘要检查。预览不创建目录或事务锁。
   final bool previewOnly;
 
+  /// 仅在确认已有预览时指定。直接生成仍执行完整的归属与冲突检查。
+  final String? expectedPreviewId;
+
   SafeProjectWriter({
     this.fileSystem = const IoProjectWriterFileSystem(),
     Random? random,
     this.requireExistingProject = false,
     this.previewOnly = false,
+    this.expectedPreviewId,
   }) : random = random ?? Random.secure();
 
   @override
@@ -188,35 +205,61 @@ class SafeProjectWriter implements ProjectWriterPort {
     if (project.projectId.trim().isEmpty || project.profileId.trim().isEmpty) {
       throw const ProjectGenerationException('生成项目标识与 profile 不能为空。');
     }
-    final files = _normalizeFiles(project.files);
+    final target = _WriteTarget(project, _normalizeFiles(project.files));
     final absoluteRoot = path.normalize(path.absolute(outputDirectory));
-    if (previewOnly) {
-      final type = await fileSystem.type(absoluteRoot);
-      if (type == ProjectEntryType.missing) {
-        if (requireExistingProject) _rejectMissingProject();
-        return ProjectWriteReport(outputDirectory:absoluteRoot,
-          created:files.map((file)=>file.path).toList(),ownershipChanged:true);
+    final type = await fileSystem.type(absoluteRoot);
+    if (type == ProjectEntryType.missing && requireExistingProject) {
+      _rejectMissingProject();
+    }
+    if (type == ProjectEntryType.missing &&
+        (previewOnly || expectedPreviewId != null)) {
+      final root = await resolveOutputPath(absoluteRoot);
+      final id = _checkPreview(root, target.hash, null, const {});
+      if (previewOnly) {
+        return ProjectWriteReport(
+            outputDirectory: root,
+            previewId: id,
+            created: target.files.map((file) => file.path).toList(),
+            ownershipChanged: true);
       }
+    }
+    if (previewOnly) {
       if (type != ProjectEntryType.directory) {
         throw const ProjectGenerationException('输出路径不是普通目录。');
       }
       final root = await fileSystem.canonicalPath(absoluteRoot);
-      return _withRootLock(root, () => _inspectOrWrite(root, project, files));
+      return _withRootLock(root, () => _inspectOrWrite(root, target));
     }
-    await _ensureOutputRoot(absoluteRoot);
+    await _ensureOutputRoot(absoluteRoot, type);
     final root = await fileSystem.canonicalPath(absoluteRoot);
-    return _withRootLock(root, () => _writeExclusive(root, project, files));
+    return _withRootLock(root, () => _writeExclusive(root, target));
   }
 
-  Future<void> _ensureOutputRoot(String root) async {
-    final type = await fileSystem.type(root);
+  // 旧清单和实际存在的路径一起区分“未改动”和“需要恢复”。
+  // 新清单涵盖每个文件的内容、来源和需求。未受管的业务文件不参与比较。
+  String _checkPreview(
+      String root, String nextHash, String? previousHash, Set<String> present) {
+    final id = _hash(utf8.encode(jsonEncode([
+      'project-write-v1',
+      path.normalize(root),
+      previousHash,
+      present.toList()..sort(),
+      nextHash,
+    ])));
+    if (expectedPreviewId != null && expectedPreviewId != id) {
+      const kind = ProjectGenerationFailureKind.previewChanged;
+      throw ProjectGenerationException(kind.summary, failureKind: kind);
+    }
+    return id;
+  }
+
+  Future<void> _ensureOutputRoot(String root, ProjectEntryType type) async {
     if (type == ProjectEntryType.link ||
         type == ProjectEntryType.file ||
         type == ProjectEntryType.other) {
       throw ProjectGenerationException('输出路径不是普通目录：$root');
     }
     if (type == ProjectEntryType.missing) {
-      if (requireExistingProject) _rejectMissingProject();
       await Directory(path.dirname(root)).create(recursive: true);
       await fileSystem.createDirectory(root);
     }
@@ -224,8 +267,7 @@ class SafeProjectWriter implements ProjectWriterPort {
 
   Future<ProjectWriteReport> _writeExclusive(
     String root,
-    GeneratedProject project,
-    List<GeneratedProjectFile> files,
+    _WriteTarget target,
   ) async {
     final lockPath = path.join(root, transactionLockRelativePath);
     await _validatePathSegments(root, transactionLockRelativePath,
@@ -233,7 +275,11 @@ class SafeProjectWriter implements ProjectWriterPort {
     final lockType = await fileSystem.type(lockPath);
     if (lockType == ProjectEntryType.missing) {
       // 空目录和旧输出先只读校验，冲突拒绝时不会创建新的元数据。
-      await _preflight(root, project, files);
+      final previous = await _preflight(root, target.project, target.files);
+      if (expectedPreviewId != null) {
+        _checkPreview(
+            root, target.hash, previous.manifestSha256, previous.present);
+      }
       await _ensureDirectory(root, _metadataRelative);
     } else if (lockType != ProjectEntryType.file) {
       throw const ProjectGenerationException('生成事务锁不是普通文件。');
@@ -250,7 +296,7 @@ class SafeProjectWriter implements ProjectWriterPort {
       if (await lock.length() != 0) {
         throw const ProjectGenerationException('生成事务锁必须是空文件。');
       }
-      return await _inspectOrWrite(root, project, files);
+      return await _inspectOrWrite(root, target);
     } finally {
       // 关闭句柄即释放锁。保留空文件，后续写入器始终锁定同一文件。
       await lock.close();
@@ -303,18 +349,19 @@ class SafeProjectWriter implements ProjectWriterPort {
 
   Future<ProjectWriteReport> _inspectOrWrite(
     String root,
-    GeneratedProject project,
-    List<GeneratedProjectFile> files,
+    _WriteTarget target,
   ) async {
+    final files = target.files;
     final (:oldByPath, :manifestSha256, :present) =
-        await _preflight(root, project, files);
-    final manifest = _newManifest(project, files);
-    final manifestBytes = utf8
-        .encode(const JsonEncoder.withIndent('  ').convert(manifest.toJson()));
-    final newManifestHash = _hash(manifestBytes);
+        await _preflight(root, target.project, files);
+    final newManifestHash = target.hash;
+    // 正式确认必须在独占锁内复核，且先于无变化返回和任何暂存操作。
+    final id = previewOnly || expectedPreviewId != null
+        ? _checkPreview(root, newManifestHash, manifestSha256, present)
+        : null;
     final ownershipChanged = newManifestHash != manifestSha256;
     final nextHashes = {
-      for (final file in manifest.files) file.path: file.sha256
+      for (final file in target.manifest.files) file.path: file.sha256
     };
     final preserved = [
       for (final old in oldByPath.values)
@@ -326,6 +373,7 @@ class SafeProjectWriter implements ProjectWriterPort {
         files.where((file) => !unchanged.contains(file.path)).toList();
     final report = ProjectWriteReport(
       outputDirectory: root,
+      previewId: previewOnly ? id : null,
       created: [
         for (final file in writes)
           if (!oldByPath.containsKey(file.path)) file.path
@@ -352,7 +400,7 @@ class SafeProjectWriter implements ProjectWriterPort {
         preserved,
         nextHashes: nextHashes,
         newManifestHash: newManifestHash,
-        manifestBytes: ownershipChanged ? manifestBytes : null,
+        manifestBytes: ownershipChanged ? target.bytes : null,
         previousManifestHash: manifestSha256);
     return report;
   }
@@ -789,7 +837,7 @@ class SafeProjectWriter implements ProjectWriterPort {
     }
   }
 
-  OwnershipManifest _newManifest(
+  static OwnershipManifest _newManifest(
     GeneratedProject project,
     List<GeneratedProjectFile> files,
   ) =>

@@ -53,19 +53,7 @@ class _ServiceDeliveryPanelState extends State<ServiceDeliveryPanel> {
         ? {...outcome.created, ...outcome.updated, ...outcome.unchanged}
         : null;
     final matches = plan.deliveries
-        .where(
-          (item) =>
-              filter.isEmpty ||
-              [
-                item.target,
-                ...item.services,
-                item.binding.contractRef,
-                item.binding.providerId,
-                ?item.binding.moduleId,
-                ...item.binding.generatedFiles,
-                ...item.configuration.keys,
-              ].any((field) => field.toLowerCase().contains(filter)),
-        )
+        .where((item) => item.matchesSearch(filter))
         .toList();
     return [
       TextField(
@@ -132,4 +120,27 @@ class _ServiceDeliveryPanelState extends State<ServiceDeliveryPanel> {
         ),
     ];
   }
+}
+
+/// 审查和写入预览使用同一组绑定字段。只匹配配置名，不读取配置值。
+extension ServiceDeliverySearch on ServiceDelivery {
+  Iterable<String> get relatedFiles sync* {
+    yield* binding.generatedFiles;
+    yield 'reports/service-assembly.json';
+    if (configuration.isNotEmpty) {
+      yield 'src/main/resources/service-runtime.properties';
+    }
+  }
+
+  bool matchesSearch(String normalizedFilter, {bool includeFiles = true}) =>
+      normalizedFilter.isEmpty ||
+      [
+        target,
+        ...services,
+        binding.contractRef,
+        binding.providerId,
+        ?binding.moduleId,
+        if (includeFiles) ...relatedFiles,
+        ...configuration.keys,
+      ].any((field) => field.toLowerCase().contains(normalizedFilter));
 }

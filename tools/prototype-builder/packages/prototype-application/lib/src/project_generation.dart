@@ -53,6 +53,9 @@ class ProjectWriteReport {
   /// 本次是否创建或更新了内部所有权清单。
   final bool ownershipChanged;
 
+  /// 只读预览的内容标识。确认时由写入端重新计算，不能替代来源和归属检查。
+  final String? previewId;
+
   const ProjectWriteReport({
     required this.outputDirectory,
     this.created = const [],
@@ -60,6 +63,7 @@ class ProjectWriteReport {
     this.removed = const [],
     this.unchanged = const [],
     this.ownershipChanged = false,
+    this.previewId,
   });
 
   /// 本次核对的受管文件与归属均保持原样。
@@ -172,6 +176,8 @@ enum ProjectGenerationFailureKind {
       '已保存的仓库来源与当前源码不一致，请重新审查实现来源；不能自动更新快照', '/artifacts'),
   repositoryBindingsChanged('GENERATION-REPOSITORY-BINDINGS-CHANGED',
       '已保存的实现绑定与当前生成规则不一致，请重新审查实现来源；不能自动替换或补全', '/bindings'),
+  previewChanged(
+      'GENERATION-PREVIEW-CHANGED', '预览已过期，输出目录、受管文件或生成内容有变化。请重新预览并确认'),
   outputLockUnavailable(
       'GENERATION-OUTPUT-LOCK-UNAVAILABLE', '无法独占输出目录。若有生成正在进行，请稍后重试'),
   managedOutputMissing(

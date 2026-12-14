@@ -14,12 +14,12 @@ Future<void> validateRepositoryOutput(String source, String output) async {
 
   rejectOverlap(source, output);
   final repository = await Directory(source).resolveSymbolicLinks();
-  final target = await _resolveOutput(output);
+  final target = await resolveOutputPath(output);
   rejectOverlap(repository, target);
 }
 
 /// 输出可尚未创建；解析最近已存在的目录后重接缺失后缀，避免创建目录来做校验。
-Future<String> _resolveOutput(String output) async {
+Future<String> resolveOutputPath(String output) async {
   var current = output;
   final missing = <String>[];
   while (await FileSystemEntity.type(current, followLinks: false) ==

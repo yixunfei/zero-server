@@ -2,6 +2,8 @@
 
 ## 未发布
 
+服务工程写入前可以按服务、模块、参数名和路径筛选变更。确认时会核对预览版本，避免覆盖预览后由其他窗口生成的新版本。命令行可选用 `--expect-preview`，详见[0.x 迁移说明](docs/migrations/20261214-builder-workbench.zh-CN.md#来源审查与写入)。
+
 架构工作台可在切换设计或退出前保存草稿，支持收起导航和属性面板。服务生成增加来源状态、写入预览、运行材料清单和双缓存自检。旧蓝图与已有工程的处理见[0.x 迁移说明](docs/migrations/20261214-builder-workbench.zh-CN.md)。
 
 原生协议缓冲区改用可选 JNA，WebSocket 慢读端写超时会直接关闭连接。升级步骤见[0.x 迁移说明](docs/migrations/20261211-native-buffer.zh-CN.md)。

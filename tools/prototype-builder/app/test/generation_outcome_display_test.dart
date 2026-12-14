@@ -111,8 +111,24 @@ class _Generator extends RepositoryGenerationService {
     required CatalogSnapshot catalog,
   }) async => ProjectWriteReport(
     outputDirectory: outputDirectory,
+    previewId: 'reviewed-id',
     created: const ['README.md'],
+    updated: [
+      ServiceAssemblyPlan.resolve(
+        blueprint,
+      ).deliveries.first.binding.generatedFiles.first,
+    ],
+    removed: const ['old-file.java'],
+    unchanged: const ['other.java'],
   );
+
+  String? confirmation;
+  @override
+  RepositoryGenerationService forConfirmedPreview(String previewId) {
+    confirmation = previewId;
+    return this;
+  }
+
   final calls = <BlueprintDocument>[];
   final directories = <GenerationDirectories>[];
   String actualOutput = 'K:/actual-output';
@@ -258,6 +274,44 @@ BlueprintDocument _current(WidgetTester tester) =>
     tester.widget<WorkbenchSidebar>(find.byType(WorkbenchSidebar)).blueprint;
 
 void main() {
+  testWidgets('预览可按服务和变更检索，取消不写入，确认沿用原预览标识', (tester) async {
+    final generator = _Generator();
+    await _show(
+      tester,
+      generator: generator,
+      picker: _Picker(),
+      store: _Store(),
+    );
+    await _review(tester);
+    final generate = find.byKey(const ValueKey('review-generate-project'));
+    await _tap(tester, generate);
+    final search = find.byKey(const ValueKey('write-search'));
+    expect(find.text('old-file.java'), findsOneWidget);
+    await tester.enterText(search, 'SERVICE.TOWN');
+    await tester.pumpAndSettle();
+    expect(find.text('显示 1 项'), findsOneWidget);
+    expect(find.text('old-file.java'), findsNothing);
+    await tester.enterText(search, 'other.java');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的文件'), findsOneWidget);
+    await _tap(tester, find.byKey(const ValueKey('write-filter')));
+    await _tap(tester, find.text('保留').last);
+    expect(find.byKey(const ValueKey('write-file:other.java')), findsOneWidget);
+    expect(find.textContaining('筛选隐藏了 1 项移除操作'), findsOneWidget);
+    await _tap(tester, find.byKey(const ValueKey('reset-write-filters')));
+    expect(find.text('old-file.java'), findsOneWidget);
+    expect(find.textContaining('筛选隐藏了'), findsNothing);
+    expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+    await _tap(tester, find.byKey(const ValueKey('cancel-project-write')));
+    expect(generator.calls, isEmpty);
+    expect(generator.confirmation, isNull);
+    expect(find.text('已取消本次预览，没有写入工程文件。'), findsOneWidget);
+    await _generate(tester);
+    expect(generator.confirmation, 'reviewed-id');
+    expect(generator.calls, hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('复用显示实际运行目录，跳过两个选择器并读取当前设计', (tester) async {
     final picker = _Picker()..output = 'K:/plan-output';
     final generator = _Generator();
@@ -291,6 +345,7 @@ void main() {
     await _tap(tester, find.byKey(const ValueKey('confirm-project-write')));
     expect((picker.repositorySelections, picker.outputSelections), (2, 3));
     expect(generator.calls, hasLength(1));
+    expect(regenerator.confirmation, 'reviewed-id');
     expect(regenerator.calls.single.project.name, '改线后的设计');
     expect(regenerator.directories.single, (
       repository: 'K:/chosen-source',
@@ -757,7 +812,11 @@ void main() {
     await _exportBlueprintFromToolbar(tester);
     await _tap(tester, find.byTooltip('导入蓝图 JSON'));
     await _generate(tester);
-    final requestsWhileExporting = (picker.imports, picker.exports, picker.repositorySelections);
+    final requestsWhileExporting = (
+      picker.imports,
+      picker.exports,
+      picker.repositorySelections,
+    );
     export.complete(null);
     pendingImport.complete(null);
     picker.pendingImport = null;
@@ -772,7 +831,9 @@ void main() {
   });
 
   testWidgets('文件选择等待期间导入异常后恢复重审与资料包选择', (tester) async {
-    final picker = _DelayedPicker()..repository = null..output = null;
+    final picker = _DelayedPicker()
+      ..repository = null
+      ..output = null;
     final generator = _Generator();
     await _show(tester, generator: generator, picker: picker, store: _Store());
     final original = _current(tester);
@@ -783,7 +844,11 @@ void main() {
     await _tap(tester, review);
     await _tap(tester, plan);
     await _exportBlueprintFromToolbar(tester);
-    final requestsWhileImporting = (picker.exports, picker.repositorySelections, picker.outputSelections);
+    final requestsWhileImporting = (
+      picker.exports,
+      picker.repositorySelections,
+      picker.outputSelections,
+    );
     pendingImport.completeError(const FormatException('picker failure'));
     await tester.pumpAndSettle();
 

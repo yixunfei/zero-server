@@ -123,14 +123,30 @@ class RepositoryGenerationService {
     required BlueprintDocument blueprint,
     required CatalogSnapshot catalog,
   }) {
+    return _previewService(previewOnly: true).generate(
+        repositoryRoot: repositoryRoot,
+        outputDirectory: outputDirectory,
+        blueprint: blueprint,
+        catalog: catalog);
+  }
+
+  /// 将下一次生成限制在已确认的预览范围。保留原服务和复用目录的限制。
+  RepositoryGenerationService forConfirmedPreview(String previewId) =>
+      _previewService(previewOnly: false, expectedPreviewId: previewId);
+
+  RepositoryGenerationService _previewService(
+      {required bool previewOnly, String? expectedPreviewId}) {
     final current = writer;
     if (current is! SafeProjectWriter) {
-      throw const ProjectGenerationException('当前写入端口不支持只读预览。');
+      throw const ProjectGenerationException('当前写入端口不支持预览确认。');
     }
-    return RepositoryGenerationService(sourceLoader:sourceLoader,writer:SafeProjectWriter(
-      fileSystem:current.fileSystem,requireExistingProject:current.requireExistingProject,
-      previewOnly:true)).generate(repositoryRoot:repositoryRoot,outputDirectory:outputDirectory,
-      blueprint:blueprint,catalog:catalog);
+    return RepositoryGenerationService(
+        sourceLoader: sourceLoader,
+        writer: SafeProjectWriter(
+            fileSystem: current.fileSystem,
+            requireExistingProject: current.requireExistingProject,
+            previewOnly: previewOnly,
+            expectedPreviewId: expectedPreviewId));
   }
 
   /// 生成所选仓库快照支持的运行工程；不得把输出放在源码根或其祖先。

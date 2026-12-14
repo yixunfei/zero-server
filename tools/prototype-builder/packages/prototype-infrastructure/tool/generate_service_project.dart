@@ -10,16 +10,29 @@ import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 Future<void> main(List<String> args) async {
   if (args.length == 1 && args.single == '--help') {
     stdout.writeln('dart run tool/generate_service_project.dart '
-        '<repository-root> <output-directory> <blueprint.json> [--preview]');
+        '<repository-root> <output-directory> <blueprint.json> '
+        '[--preview | --expect-preview <previewId>]');
     return;
   }
   try {
     final preview = args.length == 4 && args.last == '--preview';
-    if (!preview && args.length != 3) throw const FormatException('three paths required');
+    final confirm = args.length == 5 &&
+        args[3] == '--expect-preview' &&
+        RegExp(r'^[0-9a-f]{64}$').hasMatch(args.last);
+    if (!preview && !confirm && args.length != 3) {
+      stderr.writeln(jsonEncode({
+        'status': 'failed',
+        'message':
+            '请提供源码目录、输出目录和蓝图。预览用 --preview，确认用 --expect-preview 加预览返回的完整 previewId。',
+      }));
+      exitCode = 1;
+      return;
+    }
     final contents = await const BlueprintFileReader().read(args[2]);
     final blueprint = const BlueprintCodec().decode(contents);
     final service = RepositoryGenerationService();
-    final action = preview ? service.preview : service.generate;
+    final writer = confirm ? service.forConfirmedPreview(args.last) : service;
+    final action = preview ? service.preview : writer.generate;
     final report = await action(
         repositoryRoot: args[0],
         outputDirectory: args[1],
@@ -28,10 +41,14 @@ Future<void> main(List<String> args) async {
     stdout.writeln(jsonEncode({
       'status': preview ? 'preview' : 'generated',
       if (preview) ...{
-        'created':report.created, 'updated':report.updated, 'removed':report.removed,
+        'previewId': report.previewId,
+        'created': report.created,
+        'updated': report.updated,
+        'removed': report.removed,
       },
       'sourceBinding': ServiceSourceState.hasSnapshot(blueprint)
-          ? 'matchedSnapshot' : 'automaticFirstBinding',
+          ? 'matchedSnapshot'
+          : 'automaticFirstBinding',
       'outputDirectory': report.outputDirectory,
       'createdCount': report.created.length,
       'updatedCount': report.updated.length,

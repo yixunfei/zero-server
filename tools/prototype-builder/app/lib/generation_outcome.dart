@@ -91,6 +91,7 @@ enum GenerationAttemptPhase {
   review('审查生成条件'),
   sourceSelection('选择源码目录'),
   outputSelection('选择输出目录'),
+  preview('核对文件预览'),
   generation('生成与写入');
 
   const GenerationAttemptPhase(this.label);
@@ -127,7 +128,9 @@ class GenerationAttempt {
        projectName = blueprint.project.name,
        _designSignature = _safeDesignSignature(blueprint),
        message = cancelled
-           ? '已取消目录选择，尚未开始生成或写入。'
+           ? phase == GenerationAttemptPhase.preview
+                 ? '已取消本次预览，没有写入工程文件。'
+                 : '已取消目录选择，尚未开始生成或写入。'
            : _safeGenerationMessage(error, knownGeneratedFiles),
        writeRecovery =
            !cancelled &&
@@ -187,6 +190,7 @@ String _safeGenerationMessage(Object? error, Iterable<String> knownFiles) {
               ProjectGenerationFailureKind.outputLockUnavailable ||
           error.failureKind ==
               ProjectGenerationFailureKind.managedOutputMissing ||
+          error.failureKind == ProjectGenerationFailureKind.previewChanged ||
           error.failureKind?.blueprintPath != null) {
         return '$summary。';
       }
@@ -488,59 +492,6 @@ class GenerationOutcomeDialog extends StatelessWidget {
       style: const TextStyle(fontSize: 12),
     ),
   );
-}
-
-/// 单次只读比较，用户确认后再走正式生成和事务校验。
-Future<bool> confirmProjectWrite(
-  BuildContext context,
-  ProjectWriteReport report,
-) async {
-  final rows = [
-    for (final path in report.created) '新增  $path',
-    for (final path in report.updated) '更新  $path',
-    for (final path in report.removed) '移除  $path',
-  ];
-  return await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: const Text('确认工程文件变更'),
-          content: SizedBox(
-            width: 600,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SelectableText(report.outputDirectory),
-                Text(
-                  '新增 ${report.created.length} · 更新 ${report.updated.length} · 移除 ${report.removed.length} · 保留 ${report.unchanged.length}',
-                ),
-                if (report.ownershipChanged) const Text('将同步更新文件归属清单。'),
-                if (rows.isNotEmpty)
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: rows.length,
-                      itemBuilder: (_, index) => Text(rows[index]),
-                    ),
-                  ),
-                const Text('当前仅为预览。写入时会重新核对来源和受管文件。'),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const ValueKey('confirm-project-write'),
-              onPressed: () => Navigator.pop(dialog, true),
-              child: Text(report.noChanges ? '重新核对' : '确认写入'),
-            ),
-          ],
-        ),
-      ) ??
-      false;
 }
 
 /// 跨会话仅展示写入事实，不提供自动重用目录或来源的操作。

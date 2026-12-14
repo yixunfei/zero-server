@@ -46,6 +46,66 @@ void main() {
     expect(a.readAsStringSync(),'edited');
   });
 
+  group('confirmed preview', () {
+    final preview = SafeProjectWriter(previewOnly: true);
+    final initial = _project([_file('a', 'one'), _file('b', 'two')]);
+    final next = _project([_file('a', 'new')]);
+    final stale = throwsA(isA<ProjectGenerationException>().having(
+        (e) => e.failureKind,
+        'kind',
+        ProjectGenerationFailureKind.previewChanged));
+
+    Future<SafeProjectWriter> confirm(GeneratedProject project) async {
+      final report = await preview.write(output.path, project);
+      return SafeProjectWriter(expectedPreviewId: report.previewId!);
+    }
+
+    test('binds target and bytes before creating a missing output', () async {
+      final confirmed = await confirm(initial);
+      final other = Directory(path.join(parent.path, 'other'));
+      await expectLater(confirmed.write(other.path, initial), stale);
+      await expectLater(
+          confirmed.write(output.path,
+              _project([_file('a', 'changed'), _file('b', 'two')])),
+          stale);
+      expect(await parent.list().toList(), isEmpty);
+      expect((await confirmed.write(output.path, initial)).created, ['a', 'b']);
+      await expectLater(confirmed.write(output.path, initial), stale);
+    });
+
+    test('rejects another generation even when the path diff is identical',
+        () async {
+      await writer.write(output.path, initial);
+      final confirmed = await confirm(next);
+      await writer.write(
+          output.path, _project([_file('a', 'concurrent'), _file('b', 'two')]));
+      await expectLater(confirmed.write(output.path, next), stale);
+      expect(
+          File(path.join(output.path, 'a')).readAsStringSync(), 'concurrent');
+      expect(File(path.join(output.path, 'b')).readAsStringSync(), 'two');
+      final fresh = await confirm(next);
+      expect((await fresh.write(output.path, next)).removed, ['b']);
+    });
+
+    test(
+        'rechecks existence for unchanged and removed files, ignores user additions',
+        () async {
+      await writer.write(output.path, initial);
+      final unchanged = await confirm(initial);
+      final removed = await confirm(next);
+      final user = File(path.join(output.path, 'User.java'))
+        ..writeAsStringSync('mine');
+      expect((await unchanged.write(output.path, initial)).noChanges, isTrue);
+      final b = File(path.join(output.path, 'b'))..deleteSync();
+      await expectLater(unchanged.write(output.path, initial), stale);
+      await expectLater(removed.write(output.path, next), stale);
+      expect(b.existsSync(), isFalse);
+      final restore = await confirm(initial);
+      expect((await restore.write(output.path, initial)).updated, ['b']);
+      expect(user.readAsStringSync(), 'mine');
+    });
+  });
+
   test('writes files and deterministic ownership manifest', () async {
     final report = await writer.write(
         output.path,

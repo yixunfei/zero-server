@@ -138,25 +138,43 @@ extension _WorkbenchFiles on _PrototypeWorkbenchState {
         );
         return;
       }
-      phase = GenerationAttemptPhase.generation;
-      final generator = previous == null ? _generator : _regenerator;
+      var generator = previous == null ? _generator : _regenerator;
       if (ServiceAssemblyPlan.applies(blueprint)) {
+        phase = GenerationAttemptPhase.preview;
         final preview = await generator.preview(
           repositoryRoot: repository,
           blueprint: blueprint,
           catalog: _catalog,
           outputDirectory: outputDirectory,
         );
-        if (!mounted ||
-            !await confirmProjectWrite(context, preview) ||
-            !mounted) {
+        if (!mounted) return;
+        final id = preview.previewId;
+        if (id == null) {
+          throw const ProjectGenerationException('未取得工程预览标识。');
+        }
+        final accepted = await confirmProjectWrite(
+          context,
+          preview,
+          ServiceAssemblyPlan.resolve(blueprint).deliveries,
+        );
+        if (!mounted) return;
+        if (!accepted) {
+          _recordGenerationAttempt(
+            blueprint: blueprint,
+            planOnly: false,
+            phase: phase,
+            repository: repository,
+            outputDirectory: outputDirectory,
+          );
           return;
         }
         if (!identical(blueprint, _blueprint)) {
           _notify('设计已变化，请重新预览。');
           return;
         }
+        generator = generator.forConfirmedPreview(id);
       }
+      phase = GenerationAttemptPhase.generation;
       final report = await generator.generate(
         repositoryRoot: repository,
         blueprint: blueprint,
