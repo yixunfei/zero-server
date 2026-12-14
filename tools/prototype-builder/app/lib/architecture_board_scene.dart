@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show PathMetric;
 
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals, setEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +10,8 @@ import 'package:prototype_domain/prototype_domain.dart';
 import 'architecture_board_minimap.dart';
 import 'architecture_board_model.dart';
 import 'architecture_board_snap.dart';
+
+part 'architecture_board_edges.dart';
 
 /// 画板视口负责坐标换算、移动手势和拉线命中，提交时才改变设计历史。
 class ArchitectureBoardScene extends StatefulWidget {
@@ -39,6 +41,7 @@ class ArchitectureBoardScene extends StatefulWidget {
   )
   onOpenEdgeMenu;
   final ValueChanged<List<BoardEdge>>? onSelectOverlapping;
+  final ValueChanged<List<BoardEdge>>? onBrowseKind;
   final Widget? emptyActions;
   final bool Function()? keepEditorFocus;
 
@@ -65,6 +68,7 @@ class ArchitectureBoardScene extends StatefulWidget {
     this.onOpenNodeMenu,
     required this.onOpenEdgeMenu,
     this.onSelectOverlapping,
+    this.onBrowseKind,
     this.emptyActions,
     this.keepEditorFocus,
   });
@@ -85,6 +89,7 @@ typedef _NodeVisual = ({
   bool canExpand,
   bool layoutEditable,
   BoardCardSize size,
+  bool overview,
 });
 
 class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
@@ -110,6 +115,19 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   List<Rect> _snapGuides = const [];
   bool _boxSelection = false;
   bool _showMinimap = false;
+  bool _zoomedOut = false;
+  bool get _overview => _zoomedOut && _baseStrokes.length >= 8;
+
+  void _scaleChanged() {
+    final scale = _transform.value.getMaxScaleOnAxis();
+    // 在分级边界留出回差，避免触控板缩放反复重建标签。
+    final far = scale < (_zoomedOut ? 1 : .92);
+    if (far != _zoomedOut) setState(() => _zoomedOut = far);
+  }
+
+  bool _showLabel(BoardEdge edge) =>
+      !_overview || edge.represents(widget.selected?.id);
+
   Offset? _boxOrigin;
   Rect? _box;
   ({String source, Offset point})? _wire;
@@ -131,6 +149,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   void initState() {
     super.initState();
     _transform.addListener(_updateEdgePaintClip);
+    _transform.addListener(_scaleChanged);
     _afterLayout(_fit);
   }
 
@@ -396,6 +415,21 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     if (!(Offset.zero & _viewport.size).deflate(56).contains(scaled)) {
       _center(scene, _transform.value.getMaxScaleOnAxis());
     }
+  }
+
+  void _centerSelection() {
+    final owner = widget.graph.nodeForTarget(widget.selected?.id);
+    final selected = <String>{...widget.selectedNodes, if (owner != null) owner.id};
+    if (selected.isEmpty) {
+      for (final stroke in _baseStrokes) {
+        if (stroke.edge.represents(widget.selected?.id)) {
+          selected.addAll([stroke.edge.source, stroke.edge.target]);
+        }
+      }
+    }
+    if (selected.isEmpty) return;
+    _followViewport = false;
+    _revealSubgraph(selected);
   }
 
   void _revealContainer(String id) {
@@ -866,7 +900,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                       ),
                     ),
                     ..._sceneChunks('labels', [
-                      for (final stroke in strokes) _edgeLabel(stroke),
+                      for (final stroke in strokes) if (_showLabel(stroke.edge)) _edgeLabel(stroke),
                     ]),
                     ..._sceneChunks('nodes', [
                       for (final node in widget.graph.nodes)
@@ -885,8 +919,12 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                 widget.emptyActions ??
                 const IgnorePointer(child: Text('添加服务器，或右键空白处在当前位置插入节点。')),
           ),
-        if (strokes.isNotEmpty)
-          Positioned(left: 12, bottom: 10, child: IgnorePointer(child: _relationshipLegend(context))),
+        if (strokes.isNotEmpty && (_lastViewportSize?.width ?? 0) >= 320 && !_boxSelection && wire == null)
+          Positioned(
+            right: 12,
+            bottom: (_lastViewportSize?.width ?? 0) >= 620 ? 12 : 62,
+            child: _relationshipLegend(context, strokes),
+          ),
         if (_boxSelection) ...[
           Positioned.fill(
             child: MouseRegion(
@@ -1003,6 +1041,13 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                   onPressed: _fit,
                   icon: const Icon(Icons.fit_screen_outlined),
                 ),
+                if (widget.selected != null || widget.selectedNodes.isNotEmpty)
+                  IconButton(
+                    key: const ValueKey('board-center-selection'),
+                    tooltip: '回到选中对象',
+                    onPressed: _centerSelection,
+                    icon: const Icon(Icons.center_focus_strong_outlined),
+                  ),
                 IconButton(
                   key: const ValueKey('board-toggle-minimap'),
                   tooltip: _showMinimap ? '关闭小地图' : '打开小地图',
@@ -1029,20 +1074,45 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     );
   }
 
-  Widget _relationshipLegend(BuildContext context) {
+  Widget _relationshipLegend(BuildContext context, List<_Stroke> strokes) {
     final theme = Theme.of(context);
+    final byKind = <BoardRelationshipKind, Map<String, BoardEdge>>{};
+    for (final stroke in strokes) {
+      final edge = stroke.edge;
+      final bucket = byKind[edge.kind] ??= {};
+      if (edge.members.isEmpty) {
+        bucket[edge.id] = edge;
+      } else {
+        for (final member in edge.members) {
+          bucket[member.id] = member;
+        }
+      }
+    }
     return Material(
       key: const ValueKey('board-relationship-legend'),
       color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(6),
-      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Wrap(spacing: 10, children: [
-          for (final (symbol, kind) in const [
-            ('↔', BoardRelationshipKind.request),
-            ('╍›', BoardRelationshipKind.message),
-            ('┈◆', BoardRelationshipKind.access),
-          ]) Text('$symbol ${kind.label}', style: theme.textTheme.labelSmall),
-        ])),
+      elevation: 1,
+      borderRadius: BorderRadius.circular(8),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (final (symbol, kind, title) in const [
+          ('→', BoardRelationshipKind.request, '请求'),
+          ('⇢', BoardRelationshipKind.message, '消息'),
+          ('┈◆', BoardRelationshipKind.access, '依赖'),
+        ])
+          if (byKind[kind] case final entries?)
+            TextButton(
+              key: ValueKey('board-kind:${kind.name}'),
+              onPressed: () {
+                if (entries.length > 1 && widget.onBrowseKind != null) {
+                  widget.onBrowseKind!(entries.values.toList());
+                } else {
+                  _selectRelationship(entries);
+                }
+              },
+              child: Text('$symbol $title ${entries.length}',
+                semanticsLabel:'查看${entries.length}条${kind.label}关系'),
+            ),
+      ]),
     );
   }
 
@@ -1051,22 +1121,45 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     ColorScheme colors,
     (Offset, Offset)? guide,
   ) {
-    final selected = widget.selected?.id;
+    final selected = _relation(widget);
+    final owner = widget.graph.nodeForTarget(widget.selected?.id);
+    final adjacent = owner == null
+        ? const <String>{}
+        : {for (final edge in widget.graph.relationsOf(owner.id)) edge.id};
     if (strokes.length < _edgeClipThreshold) {
       return CustomPaint(
-        painter: _EdgePainter(strokes, selected, colors, guide),
+        painter: _EdgePainter(
+          strokes, selected, colors, guide,
+          overview: _overview, adjacent: adjacent,
+        ),
       );
     }
+
+    // 大图按块缓存底图。选择节点只更新一跳高亮，避免连带重画整批曲线。
+    final highlights = [
+      if (selected != null || adjacent.isNotEmpty)
+        for (final stroke in strokes)
+          if (stroke.edge.represents(selected) ||
+              _nearby(stroke.edge, adjacent))
+            stroke,
+    ];
     const batchSize = 64;
     return Stack(
       fit: StackFit.expand,
       children: [
         for (var start = 0; start < strokes.length; start += batchSize)
           _edgeChunk(
-            start,
+            ValueKey(('board-edge-chunk', start)),
             strokes.sublist(start, math.min(start + batchSize, strokes.length)),
-            selected,
             colors,
+          ),
+        if (highlights.isNotEmpty)
+          _edgeChunk(
+            const ValueKey('board-edge-highlight'),
+            highlights,
+            colors,
+            selected: selected,
+            adjacent: adjacent,
           ),
         if (guide != null)
           CustomPaint(painter: _EdgePainter(const [], null, colors, guide)),
@@ -1075,29 +1168,30 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   Widget _edgeChunk(
-    int start,
+    Key key,
     List<_Stroke> strokes,
+    ColorScheme colors, {
     String? selected,
-    ColorScheme colors,
-  ) {
+    Set<String> adjacent = const {},
+  }) {
     var bounds = strokes.first.paintBounds;
     for (final stroke in strokes.skip(1)) {
       bounds = bounds.expandToInclude(stroke.paintBounds);
     }
     bounds = bounds.inflate(16);
     return Positioned.fromRect(
-      key: ValueKey(('board-edge-chunk', start)),
+      key: key,
       rect: bounds,
       child: RepaintBoundary(
         child: CustomPaint(
           painter: _EdgePainter(
             strokes,
-            strokes.any((stroke) => stroke.edge.id == selected)
-                ? selected
-                : null,
+            selected,
             colors,
             null,
             origin: bounds.topLeft,
+            overview: _overview,
+            adjacent: adjacent,
             clipWindow: _edgePaintClip,
           ),
         ),
@@ -1182,6 +1276,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       canExpand: node.children.isNotEmpty && widget.onToggleExpanded != null,
       layoutEditable: widget.layoutEditable,
       size: widget.graph.cardSize(node.id),
+      overview: _overview && !ownsSelection && !widget.graph.isExpanded(node.id),
     );
     final cached = _nodeViews[node.id];
     if (cached?.visual == visual) return cached!.view;
@@ -1199,6 +1294,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         key: ValueKey(node.id),
         node: node,
         cardSize: visual.size,
+        overview: visual.overview,
         expanded: visual.expanded,
         fixed: visual.fixed,
         selectedChild: visual.selectedChild,
@@ -1395,7 +1491,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final curves = <String, ({BoardEdge edge, double distance})>{};
     for (final stroke in strokes.reversed) {
       final edge = stroke.edge;
-      if (labels && stroke.labelBounds.contains(point)) {
+      if (labels && _showLabel(edge) && stroke.labelBounds.contains(point)) {
         hits.putIfAbsent(edge.id, () => edge);
         continue;
       }
@@ -1422,6 +1518,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
 class _NodeCard extends StatelessWidget {
   final BoardNode node;
   final BoardCardSize cardSize;
+  final bool overview;
   final bool expanded;
   final bool fixed;
   final String? selectedChild;
@@ -1453,6 +1550,7 @@ class _NodeCard extends StatelessWidget {
     super.key,
     required this.node,
     required this.cardSize,
+    required this.overview,
     required this.expanded,
     required this.fixed,
     required this.selectedChild,
@@ -1518,7 +1616,7 @@ class _NodeCard extends StatelessWidget {
               style: theme.textTheme.bodySmall,
             ),
           ),
-          if (node.modules.isNotEmpty && cardSize != BoardCardSize.compact)
+          if (!overview && node.modules.isNotEmpty && cardSize != BoardCardSize.compact)
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -1543,7 +1641,7 @@ class _NodeCard extends StatelessWidget {
             )
           else
             const Spacer(),
-          if (cardSize == BoardCardSize.prominent && !expanded && node.children.isNotEmpty)
+          if (!overview && cardSize == BoardCardSize.prominent && !expanded && node.children.isNotEmpty)
             Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 4), child: Text(
               '${node.children.where((child) => child.section == BoardSection.port).length} 个端口 · '
               '${node.children.where((child) => child.section != BoardSection.port).length} 个模块或职责项',
@@ -1605,7 +1703,7 @@ class _NodeCard extends StatelessWidget {
               node.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall,
+              style: overview ? theme.textTheme.titleLarge : theme.textTheme.titleSmall,
               semanticsLabel: '$kind ${node.name}',
             ),
           ),
@@ -1806,393 +1904,6 @@ class _ModuleChip extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _Stroke {
-  final BoardEdge edge;
-  final Offset start;
-  final Offset control;
-  final Offset end;
-  final double lane;
-  _Stroke(this.edge, this.start, this.control, this.end, this.lane);
-
-  late final Path path = Path()
-    ..moveTo(start.dx, start.dy)
-    ..quadraticBezierTo(control.dx, control.dy, end.dx, end.dy);
-  late final PathMetric? metric = path.computeMetrics().firstOrNull;
-  late final Rect bounds = path.getBounds();
-  late final Offset labelAnchor = _pointAt(0.5);
-  Offset get label => labelBounds.center;
-  Rect get paintBounds =>
-      bounds.expandToInclude(Rect.fromPoints(labelAnchor, label));
-  late final double heading = math.atan2(end.dy - start.dy, end.dx - start.dx);
-  late Rect labelBounds = defaultLabelBounds;
-  late final Rect defaultLabelBounds = Rect.fromCenter(
-    center: labelAnchor,
-    width: 108,
-    height: 42,
-  );
-  late final Path dashed = _dashes();
-  late final Path responseArrow = _responseArrow();
-  late final List<Offset> _segments = _hitSegments();
-
-  Offset _pointAt(double t) {
-    final u = 1 - t;
-    return start * (u * u) + control * (2 * u * t) + end * (t * t);
-  }
-
-  List<Offset> _hitSegments() {
-    // 误差只取决于曲率。长直线仍只有一段，点击中间也能命中。
-    final error = (start - control * 2 + end).distance / 4;
-    final count = math.sqrt(error / 0.75).ceil().clamp(1, 256);
-    return [for (var i = 0; i <= count; i++) _pointAt(i / count)];
-  }
-
-  double distanceSquared(Offset point) {
-    var distance = double.infinity;
-    for (var index = 1; index < _segments.length; index++) {
-      final from = _segments[index - 1];
-      final delta = _segments[index] - from;
-      final relative = point - from;
-      final length = delta.distanceSquared;
-      final t = length == 0
-          ? 0.0
-          : ((relative.dx * delta.dx + relative.dy * delta.dy) / length).clamp(
-              0.0,
-              1.0,
-            );
-      distance = math.min(distance, (relative - delta * t).distanceSquared);
-    }
-    return distance;
-  }
-
-  Path _dashes() {
-    final path = Path();
-    final line = metric;
-    if (line == null) return path;
-    final base = edge.kind == BoardRelationshipKind.access ? 8.0 : 17.0;
-    final step = math.max(base, line.length / 512);
-    for (var at = 0.0; at < line.length; at += step) {
-      path.addPath(
-        line.extractPath(at, math.min(at + step * 0.48, line.length)),
-        Offset.zero,
-      );
-    }
-    return path;
-  }
-
-  Path _responseArrow() {
-    final arrow = Path();
-    final tail = metric?.getTangentForOffset(0);
-    if (tail == null) return arrow;
-    final forward = tail.position + tail.vector * 7;
-    final side = Offset(-tail.vector.dy, tail.vector.dx) * 3;
-    return arrow..moveTo(forward.dx + side.dx, forward.dy + side.dy)
-      ..lineTo(tail.position.dx, tail.position.dy)
-      ..lineTo(forward.dx - side.dx, forward.dy - side.dy);
-  }
-}
-
-List<_Stroke> _strokes(
-  BoardGraph graph,
-  Map<String, Rect> rects,
-  Map<String, double> offsets, {
-  String? relation,
-}
-) {
-  final groups = <(String, String), List<BoardEdge>>{};
-  for (final edge in graph.displayEdgesFor(relation)) {
-    final key = edge.source.compareTo(edge.target) < 0
-        ? (edge.source, edge.target)
-        : (edge.target, edge.source);
-    (groups[key] ??= []).add(edge);
-  }
-  final strokes = [
-    for (final entry in groups.entries)
-      for (final (index, edge) in entry.value.indexed)
-        _drawStroke(
-          edge,
-          rects[edge.source]!,
-          rects[edge.target]!,
-          (index - (entry.value.length - 1) / 2) *
-              118 *
-              (edge.source == entry.key.$1 ? 1 : -1),
-          graph,
-          offsets,
-        ),
-  ];
-  _placeStrokeLabels(strokes, rects.values);
-  return strokes;
-}
-
-double? _visiblePortY(
-  BoardGraph graph,
-  Rect rect,
-  String id,
-  Map<String, double> offsets,
-) {
-  final node = graph.nodeForTarget(id);
-  final row = graph.portRows[id];
-  if (node == null || row == null || !graph.isExpanded(node.id)) return null;
-  final height = node.childPanelHeight;
-  final local = (row + 0.5) * BoardNode.childHeight - (offsets[node.id] ?? 0);
-  if (local < 0 || local >= height) return null;
-  return rect.bottom - BoardNode.portFooterHeight - height + local;
-}
-
-_Stroke _drawStroke(
-  BoardEdge edge,
-  Rect source,
-  Rect target,
-  double lane,
-  BoardGraph graph,
-  Map<String, double> offsets,
-) {
-  final from = edge.sourcePortRef;
-  final to = edge.targetPortRef;
-  if (from == null && to == null) return _stroke(edge, source, target, lane);
-  final aligned = (source.center.dx - target.center.dx).abs() < 32;
-  final right = source.center.dx <= target.center.dx;
-  Offset anchor(Rect rect, String? id, bool rightSide) {
-    final x = rightSide ? rect.right + 3 : rect.left - 3;
-    if (id == null) return Offset(x, rect.center.dy);
-    final node = graph.nodeForTarget(id)!;
-    final row = graph.portRows[id]!;
-    final proxyY =
-        rect.top +
-        32 +
-        (rect.height - 64) * (row + 1) / (node.children.length + 1);
-    return Offset(x, _visiblePortY(graph, rect, id, offsets) ?? proxyY);
-  }
-
-  final start = anchor(source, from, aligned || right);
-  final end = anchor(target, to, aligned || !right);
-  final middle = (start + end) / 2;
-  if (aligned) {
-    final sideLane = source.center.dy <= target.center.dy ? lane : -lane;
-    return _Stroke(
-      edge,
-      start,
-      middle + Offset(88 + sideLane.abs() + sideLane * 0.2, 0),
-      end,
-      lane,
-    );
-  }
-  return _Stroke(
-    edge,
-    start,
-    middle + Offset(0, right ? lane : -lane),
-    end,
-    lane,
-  );
-}
-
-/// 只在标签冲突时尝试附近的槽位。网格限制每次候选所查的局部矩形。
-void _placeStrokeLabels(List<_Stroke> strokes, Iterable<Rect> rects) {
-  if (strokes.isEmpty) return;
-  final occupied = <(int, int), List<Rect>>{};
-  Iterable<(int, int)> cells(Rect box) sync* {
-    const size = 120;
-    for (
-      var y = (box.top / size).floor();
-      y <= (box.bottom / size).floor();
-      y++
-    ) {
-      for (
-        var x = (box.left / size).floor();
-        x <= (box.right / size).floor();
-        x++
-      ) {
-        yield (x, y);
-      }
-    }
-  }
-
-  void reserve(Rect box) {
-    for (final cell in cells(box)) {
-      (occupied[cell] ??= []).add(box);
-    }
-  }
-
-  for (final rect in rects) {
-    reserve(rect.deflate(4));
-  }
-  const offsets = [
-    Offset.zero,
-    Offset(0, -48),
-    Offset(0, 48),
-    Offset(-114, 0),
-    Offset(114, 0),
-    Offset(0, -96),
-    Offset(0, 96),
-    Offset(-114, -48),
-    Offset(114, -48),
-    Offset(-114, 48),
-    Offset(114, 48),
-  ];
-  for (final stroke in strokes) {
-    final original = stroke.labelBounds;
-    for (final offset in offsets) {
-      final candidate = original.shift(offset);
-      final taken = cells(
-        candidate,
-      ).any((cell) => occupied[cell]?.any(candidate.overlaps) ?? false);
-      if (taken) continue;
-      stroke.labelBounds = candidate;
-      break;
-    }
-    reserve(stroke.labelBounds.inflate(2));
-  }
-}
-
-_Stroke _stroke(BoardEdge edge, Rect source, Rect target, double lane) {
-  final delta = target.center - source.center;
-  final direction = delta.distance < 1
-      ? const Offset(1, 0)
-      : delta / delta.distance;
-  double horizontal(Rect rect) => direction.dx.abs() / (rect.width / 2);
-  double vertical(Rect rect) => direction.dy.abs() / (rect.height / 2);
-  final dx = horizontal(source);
-  final dy = vertical(source);
-  final targetDx = horizontal(target);
-  final targetDy = vertical(target);
-  // 出入口与曲线朝同一侧偏移，避免竖直并行线交叉和标签重叠。
-  Offset tangent(double x, double y) =>
-      x >= y ? Offset(0, direction.dx.sign) : Offset(-direction.dy.sign, 0);
-  final travel = lane * 0.45;
-  final point = direction / math.max(dx, dy) + tangent(dx, dy) * travel;
-  final opposite =
-      direction / -math.max(targetDx, targetDy) +
-      tangent(targetDx, targetDy) * travel;
-  Offset port(Rect node, Offset delta) =>
-      node.center +
-      Offset(
-        delta.dx.clamp(-node.width / 2, node.width / 2),
-        delta.dy.clamp(-node.height / 2, node.height / 2),
-      );
-  final outward = dx >= dy
-      ? Offset(direction.dx.sign, 0)
-      : Offset(0, direction.dy.sign);
-  final start = port(source, point) + outward * 3;
-  final targetOutward = targetDx >= targetDy
-      ? Offset(direction.dx.sign, 0)
-      : Offset(0, direction.dy.sign);
-  final end = port(target, opposite) - targetOutward * 3;
-  final bend = (start + end) / 2 + Offset(-direction.dy, direction.dx) * lane;
-  return _Stroke(edge, start, bend, end, lane);
-}
-
-Offset _port(Rect rect) => rect.bottomRight - const Offset(24, 19);
-
-class _EdgePainter extends CustomPainter {
-  final List<_Stroke> strokes;
-  final List<Rect> labelBounds;
-  final String? selected;
-  final ColorScheme colors;
-  final (Offset, Offset)? guide;
-  final Offset origin;
-  final ValueListenable<Rect?>? clipWindow;
-  _EdgePainter(
-    this.strokes,
-    this.selected,
-    this.colors,
-    this.guide, {
-    this.origin = Offset.zero,
-    this.clipWindow,
-  }) : labelBounds = [for (final stroke in strokes) stroke.labelBounds],
-       super(repaint: clipWindow);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.translate(-origin.dx, -origin.dy);
-    if (clipWindow?.value case final clip?) {
-      canvas.clipRect(clip, doAntiAlias: false);
-    }
-    final pen = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    final endpoint = Paint();
-    for (var index = 0; index < strokes.length; index++) {
-      final stroke = strokes[index];
-      final edge = stroke.edge;
-      final isSelected = edge.represents(selected);
-      pen.color = edge.blocked
-          ? colors.error
-          : isSelected
-          ? colors.primary
-          : switch (edge.kind) {
-            BoardRelationshipKind.request => colors.outline,
-            BoardRelationshipKind.message => colors.tertiary,
-            BoardRelationshipKind.access => colors.secondary,
-          };
-      pen.strokeWidth = isSelected ? 3.3 : edge.members.isNotEmpty ? 2.8 : 2.2;
-      final metric = stroke.metric;
-      if (metric == null) continue;
-      canvas.drawPath(
-        edge.kind != BoardRelationshipKind.request || edge.draft
-            ? stroke.dashed
-            : stroke.path,
-        pen,
-      );
-      endpoint.color = pen.color;
-      if (stroke.edge.sourcePortRef != null) {
-        canvas.drawCircle(stroke.start, 3.5, endpoint);
-      }
-      if (stroke.edge.targetPortRef != null) {
-        canvas.drawCircle(stroke.end, 3.5, endpoint);
-      }
-      final tip = metric.getTangentForOffset(metric.length);
-      if (tip != null) {
-        final backwards = tip.position - tip.vector * 10;
-        final side = Offset(-tip.vector.dy, tip.vector.dx) * 5;
-        canvas.drawLine(backwards + side, tip.position, pen);
-        canvas.drawLine(backwards - side, tip.position, pen);
-      }
-      if (edge.kind == BoardRelationshipKind.request) {
-        canvas.drawPath(
-          stroke.responseArrow,
-          Paint()
-            ..color = pen.color.withValues(alpha: 0.58)
-            ..strokeWidth = pen.strokeWidth * 0.75
-            ..style = PaintingStyle.stroke,
-        );
-      } else if (edge.kind == BoardRelationshipKind.access && tip != null) {
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: tip.position - tip.vector * 11,
-            width: 5,
-            height: 5,
-          ),
-          endpoint,
-        );
-      }
-      final label = labelBounds[index].center;
-      if (label != stroke.labelAnchor) {
-        canvas.drawLine(stroke.labelAnchor, label, pen..strokeWidth = 1.2);
-      }
-    }
-    if (guide case final guide?) {
-      canvas.drawLine(
-        guide.$1,
-        guide.$2,
-        pen
-          ..color = colors.primary
-          ..strokeWidth = 2.5,
-      );
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _EdgePainter oldDelegate) =>
-      oldDelegate.selected != selected ||
-      oldDelegate.colors != colors ||
-      oldDelegate.guide != guide ||
-      oldDelegate.origin != origin ||
-      oldDelegate.clipWindow != clipWindow ||
-      !listEquals(oldDelegate.strokes, strokes) ||
-      !listEquals(oldDelegate.labelBounds, labelBounds);
 }
 
 class _GridPainter extends CustomPainter {

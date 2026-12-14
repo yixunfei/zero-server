@@ -517,26 +517,6 @@ class BoardRelation {
   }
 }
 
-extension BoardExternalClients on ServiceAssemblyPlan {
-  List<String> externalClients(String id) {
-    String client(String role, String key) =>
-        '${processFor(role) ?? role} · $key';
-    return [
-      for (final e in nacosPublications.entries)
-        if (e.value.nodeRef == id)
-          client(e.key, materialKey('${e.key}.discovery.credentialsFile')),
-      for (final c in redisCacheModules)
-        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
-      for (final c in postgresqlRepositoryModules)
-        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
-      for (final c in mongoRepositoryModules)
-        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
-      for (final c in clickHouseViews)
-        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
-    ];
-  }
-}
-
 class BoardGraph {
   final List<BoardNode> nodes;
   final List<BoardEdge> edges;
@@ -1022,7 +1002,7 @@ class BoardGraph {
       true,
       true,
       ServiceKafkaBroker.isBroker(object)
-          ? 'Kafka · RPC 传输组件'
+          ? clients.isEmpty ? 'Kafka · RPC 传输组件' : 'Kafka · 已绑定 ${clients.length} 个客户端 · 外部待验'
           : type != null
           ? clients.isEmpty
                 ? '${type.label} · 规划'

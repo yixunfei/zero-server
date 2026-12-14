@@ -77,8 +77,9 @@ class ServiceReviewTraceData {
   factory ServiceReviewTraceData.fromBlueprint(
     BlueprintDocument blueprint,
     CompositionPlan plan,
-    GenerationReviewExplanation review,
-  ) {
+    GenerationReviewExplanation review, {
+    ServiceAssemblyPlan? assemblyPlan,
+  }) {
     if (!ServiceAssemblyPlan.applies(blueprint)) {
       return const ServiceReviewTraceData._(null, null, [], [], [], []);
     }
@@ -89,7 +90,7 @@ class ServiceReviewTraceData {
     } on FormatException catch (error) {
       boundaryError = error.message.toString();
     }
-    final assembly = ServiceAssemblyPlan.resolve(blueprint);
+    final assembly = assemblyPlan ?? ServiceAssemblyPlan.resolve(blueprint);
     final declarations = assembly.serviceContracts;
     final entries = <ServiceReviewTraceEntry>[];
     final online = boundary?.onlineCapabilities ?? const <OnlineCapability>{};

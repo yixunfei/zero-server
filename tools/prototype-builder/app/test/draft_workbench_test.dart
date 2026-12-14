@@ -185,6 +185,60 @@ void main() {
     expect(store.saves, 1);
   });
 
+  testWidgets(
+    '画板的快捷键保留容量框的全选、粘贴与取消输入',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': '96'};
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        PrototypeBuilderApp(
+          fileActions: BlueprintFileActions(store: _Drafts()),
+        ),
+      );
+      Finder key(String name) => find.byKey(ValueKey(name));
+      Future<void> tap(String name) async {
+        await tester.ensureVisible(key(name));
+        await tester.tap(key(name));
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('runtime-example:localCaches');
+      await tap('use-runtime-example');
+      const field = 'cache-capacity:cache-fast';
+      await tap(field);
+      final input = tester.widget<TextField>(key(field)).controller!;
+      await shortcut(LogicalKeyboardKey.keyA);
+      expect(input.selection.textInside(input.text), '128');
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(input.text, '96');
+      expect(tester.widget<Text>(key('draft-status')).data, contains('未应用'));
+      await tap('cancel-cache-capacity:cache-fast');
+      expect(input.text, '128');
+      expect(
+        tester.widget<Text>(key('draft-status')).data,
+        isNot(contains('未应用')),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('已应用的双缓存容量退出前写入完整草稿，重新读盘可恢复', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;

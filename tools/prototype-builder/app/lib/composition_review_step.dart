@@ -6,6 +6,7 @@ import 'package:prototype_domain/prototype_domain.dart';
 import 'generation_outcome.dart';
 import 'shared_widgets.dart';
 import 'service_review_trace.dart';
+import 'service_delivery_panel.dart';
 import 'terminology.dart';
 import 'workflow.dart';
 import 'requirement_issue_navigation.dart';
@@ -25,6 +26,7 @@ class CompositionReviewStep extends StatelessWidget {
   final VoidCallback? onReviewSource;
   final VoidCallback? onConfigureDeployment;
   final ServiceLaunchGuide? guide;
+  final GenerationOutcome? outcome;
   final bool sourceReviewRequired;
   final bool sourceReviewOutdated;
   final bool sourceReviewed;
@@ -48,6 +50,7 @@ class CompositionReviewStep extends StatelessWidget {
     this.onReviewSource,
     this.onConfigureDeployment,
     this.guide,
+    this.outcome,
     this.sourceReviewRequired = false,
     this.sourceReviewOutdated = false,
     this.sourceReviewed = false,
@@ -70,6 +73,7 @@ class CompositionReviewStep extends StatelessWidget {
       blueprint,
       plan,
       review,
+      assemblyPlan: guide?.plan,
     );
     final nextActions = _nextActions(context, review, serviceTrace);
     return Column(
@@ -197,6 +201,9 @@ class CompositionReviewStep extends StatelessWidget {
                 children: [SelectableText(launch.summary)],
               ),
             ),
+          if (guide case final launch?)
+            ServiceDeliveryPanel(assembly: launch.plan, blueprint: blueprint, outcome: outcome,
+                reviewed: sourceReviewed),
           _generationActions(),
           if ((ServiceAssemblyPlan.applies(blueprint) ||
                   (readiness.profileId == roomLifecycleProfileId &&

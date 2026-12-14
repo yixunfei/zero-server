@@ -898,6 +898,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     BoardGraph graph, {
     (String, String)? between,
     List<BoardEdge>? overlapping,
+    String? heading,
   }) async {
     final snapshot = widget.snapshot;
     final target = await findBoardObject(
@@ -908,6 +909,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
           : null,
       between: between,
       overlapping: overlapping,
+      heading: heading,
       selectedId: _selected?.id,
     );
     if (mounted && target != null && widget.snapshot == snapshot) {
@@ -1259,6 +1261,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     final graph = _cachedGraph;
     return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.f1): _shortcutHelp,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
             _find(graph),
         if (_armed != null)
@@ -1456,7 +1459,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         ),
         PopupMenuButton<String>(
           tooltip: '画板工具',
-          onSelected: (action) => afterDiscard(
+          onSelected: (action) => action == 'shortcuts' ? _shortcutHelp() : afterDiscard(
             () => switch (action) {
               'layout' => _autoArrange(graph),
               'fixed' => _toggleFixed(graph),
@@ -1505,11 +1508,31 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
               value: 'layout',
               child: Text('自动排布'),
             ),
+            const PopupMenuItem(value:'shortcuts',child:Text('快捷键与读图说明   F1')),
           ],
         ),
       ],
     ),
   );
+
+  void _shortcutHelp() {
+    showDialog<void>(context: context, builder: (context) => AlertDialog(
+      title: const Text('画板快捷键'),
+      content: const SingleChildScrollView(child: SizedBox(width:430, child:Text(
+        'Ctrl+S　保存草稿（先应用属性修改）\n'
+        'Ctrl+F　查找节点、端口或关系\n'
+        'Ctrl+单击　增减选区\n'
+        'Shift+F10　打开节点菜单\n'
+        'Ctrl+Z / Ctrl+Y　撤销 / 重做画板修改\n'
+        'Delete　删除选中对象\n'
+        'Esc　取消连线、框选或选中\n\n'
+        '在画板上使用编辑快捷键。输入框中的撤销和删除只处理文字。\n\n'
+        '箭头指向接收方，请求的浅色反向箭头表示响应。密集图缩小时只保留选中关系的标签。点击右下角的关系数量可定位具体连线。',
+        style:TextStyle(height:1.6),
+      ))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('关闭'))],
+    ));
+  }
 
   Widget _workspace(BoardGraph graph, BoardLayout? layout) {
     final topology = ArchitectureBoardScene(
@@ -1557,6 +1580,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       onOpenEdgeMenu: (edge, global, overlapping) =>
           _edgeMenu(edge, global, graph, overlapping),
       onSelectOverlapping: (ids) => _find(graph, overlapping: ids),
+      onBrowseKind: (edges) => _find(graph, overlapping: edges, heading: edges.first.kind.label),
       onArm: (source) => afterDiscard(
         () => setState(() {
           _armed = source;

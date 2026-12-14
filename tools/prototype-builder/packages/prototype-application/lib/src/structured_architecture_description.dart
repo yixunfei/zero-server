@@ -40,6 +40,9 @@ final class ArchitectureDraftProposal {
 
   bool get canAccept => changes.isNotEmpty;
 
+  /// 只读预览使用候选图。正式接纳仍由 accept 核对原始设计。
+  ArchitectureBlueprint get previewArchitecture => _candidate.architecture;
+
   Iterable<DescriptionQuestion> get assumptions => changes
       .where((change) => change.kind == 'endpoint')
       .map(

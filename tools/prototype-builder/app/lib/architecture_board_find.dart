@@ -26,6 +26,7 @@ Future<BoardTarget?> findBoardObject(
   BoardDeploymentProjection? deployment,
   (String, String)? between,
   List<BoardEdge>? overlapping,
+  String? heading,
   String? selectedId,
 }) {
   final relationships = overlapping != null
@@ -115,7 +116,7 @@ Future<BoardTarget?> findBoardObject(
         return AlertDialog(
           title: Text(
             overlapping != null
-                ? '此处的重叠关系'
+                ? heading ?? '此处的重叠关系'
                 : wholeBoard
                 ? '查找架构对象'
                 : '两端的关系',

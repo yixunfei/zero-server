@@ -3,6 +3,8 @@ import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 
+import 'architecture_board_model.dart';
+
 class ArchitectureBoardDescription extends StatefulWidget {
   const ArchitectureBoardDescription({
     super.key,
@@ -119,11 +121,110 @@ class _ArchitectureBoardDescriptionState
     _ => kind,
   };
 
+  Widget _changes(BuildContext context, ArchitectureDraftProposal proposal) {
+    final next = proposal.previewArchitecture;
+    final previous = widget.blueprint.architecture;
+    final graph = BoardGraph.project(
+      next,
+      proposal.diagnostics,
+      const BoardLayout.empty(),
+    );
+    final blocked = proposal.diagnostics
+        .where((issue) => issue.blocking)
+        .toList();
+    final theme = Theme.of(context);
+    Widget section(String title, List<Widget> children) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        ...children,
+      ],
+    );
+    final sections = [
+      section('识别出的对象', [
+        if (proposal.changes.isEmpty) const Text('暂未识别。可以插入结构示例，再替换服务名称和端口。'),
+        for (final change in proposal.changes) ...[
+          Text(
+            '第 ${change.line} 行 · ${_label(change.kind)} · ${change.objectId}',
+          ),
+          if (change.suggestion case final statement?)
+            Text('工具建议 · $statement'),
+        ],
+      ]),
+      section('需要确认', [
+        if (proposal.questions.isEmpty && blocked.isEmpty)
+          const Text('当前没有待确认的问题。'),
+        for (final question in proposal.questions)
+          Text('第 ${question.line} 行待确认 · ${question.explanation}'),
+        for (final issue in blocked)
+          Tooltip(
+            message: issue.path,
+            child: Text(
+              issue.explanation,
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+        for (final assumption in proposal.assumptions)
+          Text('第 ${assumption.line} 行默认值 · ${assumption.explanation}'),
+      ]),
+      section('接受后的架构', [
+        Text(
+          '服务 ${previous.roles.length} → ${next.roles.length}　进程 ${previous.deployments.length} → ${next.deployments.length}',
+        ),
+        Text(
+          '端口 ${previous.ports.length} → ${next.ports.length}　关系 ${previous.links.length} → ${next.links.length}',
+        ),
+        for (final node in graph.nodes.take(6))
+          Text('${node.name} · ${node.contextLabel}'),
+        for (final link in graph.relationships.values.take(6))
+          Text(link.direction),
+        if (graph.nodes.length > 6 || graph.relationships.length > 6)
+          const Text('更多对象可在画板中查看。'),
+        if (proposal.questions.isNotEmpty)
+          const Text('待确认的原文会保留在需求描述中，不会自动创建对应对象。'),
+      ]),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 720) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final section in sections)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: section,
+                ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final section in sections)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: section,
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('从文字预览架构提议'),
     content: SizedBox(
-      width: 610,
+      width: 850,
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -132,6 +233,9 @@ class _ArchitectureBoardDescriptionState
             const Text('填写明确的结构声明，每行一条。其他文字保留为待确认项。'),
             const SizedBox(height: 8),
             const Text(_example),
+            const Text(
+              '离线模式也支持 runtime offline 和 service role.local local 本地模块。每个设计只选择一个运行边界。',
+            ),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
@@ -184,21 +288,8 @@ class _ArchitectureBoardDescriptionState
                 '可接受 ${proposal.changes.length} 条结构 · '
                 '待确认 ${proposal.questions.length} 行',
               ),
-              for (final change in proposal.changes) ...[
-                Text(
-                  '第 ${change.line} 行 · ${_label(change.kind)} · ${change.objectId}',
-                ),
-                if (change.suggestion case final statement?)
-                  Text('工具建议 · $statement'),
-              ],
-              for (final assumption in proposal.assumptions)
-                Text('第 ${assumption.line} 行默认值 · ${assumption.explanation}'),
-              for (final question in proposal.questions)
-                Text('第 ${question.line} 行待确认 · ${question.explanation}'),
-              for (final issue in proposal.diagnostics.where(
-                (item) => item.blocking,
-              ))
-                Text('${issue.path} · ${issue.explanation}'),
+              const SizedBox(height: 12),
+              _changes(context, proposal),
             ],
           ],
         ),

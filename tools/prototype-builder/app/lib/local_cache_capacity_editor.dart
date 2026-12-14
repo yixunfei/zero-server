@@ -165,9 +165,20 @@ class LocalCacheCapacityEditorState extends State<LocalCacheCapacityEditor> {
           '${widget.moduleId} · 生效值 ${effective.value} ${_field.unit} · 启动时',
           style: Theme.of(context).textTheme.bodySmall,
         ),
-        SelectableText(
-          '来源 ${effective.sourceChain.join(' → ')}',
-          style: Theme.of(context).textTheme.bodySmall,
+        Tooltip(
+          message: effective.sourceChain.join(' → '),
+          child: Text(
+            '来源  ${effective.sourceChain.map((source) => switch (source.split(':').first) {
+              'catalog.default' => '目录默认',
+              'project' => '项目默认',
+              'role' => '服务覆盖',
+              'module' => '当前实例',
+              'deployment' => '进程覆盖',
+              'environment' => '环境覆盖',
+              _ => source,
+            }).join(' → ')}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ),
         if (!effective.allowsOverride && widget.onLocateSource != null)
           Align(
@@ -205,6 +216,12 @@ class LocalCacheCapacityEditorState extends State<LocalCacheCapacityEditor> {
                   : null,
               child: const Text('应用'),
             ),
+            if (hasUncommittedChanges)
+              TextButton(
+                key: ValueKey('cancel-cache-capacity:${widget.moduleId}'),
+                onPressed: () => setState(_load),
+                child: const Text('取消输入'),
+              ),
             if (widget.exampleDefault case final exampleDefault?)
               TextButton(
                 onPressed:

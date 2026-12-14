@@ -1851,6 +1851,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           plan: plan,
           blueprint: _blueprint,
           readiness: readiness,
+          outcome: _lastGenerationOutcome,
           guide: readiness.ready && ServiceAssemblyPlan.applies(_blueprint)
               ? ServiceLaunchGuide(_serviceAssembly())
               : null,

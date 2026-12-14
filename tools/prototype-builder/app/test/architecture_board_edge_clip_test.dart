@@ -12,29 +12,73 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final graph = _denseGraph();
+    List<BoardEdge>? browsed;
     expect(graph.edges, hasLength(300));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Material(
-          child: ArchitectureBoardScene(
-            graph: graph,
-            selected: null,
-            selectedNodes: const {},
-            armedSource: null,
-            layoutEditable: true,
-            onSelect: (_) {},
-            onSelectNodes: (_) {},
-            onMove: (_) => fail('平移不应改变节点布局'),
-            onConnect: (_, _) {},
-            onArm: (_) {},
-            onOpenInsertMenu: (_, _) {},
-            onOpenEdgeMenu: (_, _, _) {},
+    Future<void> render([BoardTarget? selected]) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: ArchitectureBoardScene(
+              graph: graph,
+              selected: selected,
+              selectedNodes: const {},
+              armedSource: null,
+              layoutEditable: true,
+              onSelect: (_) {},
+              onBrowseKind: (edges) => browsed = edges,
+              onSelectNodes: (_) {},
+              onMove: (_) => fail('平移不应改变节点布局'),
+              onConnect: (_, _) {},
+              onArm: (_) {},
+              onOpenInsertMenu: (_, _) {},
+              onOpenEdgeMenu: (_, _, _) {},
+            ),
           ),
         ),
-      ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await render();
+    CustomPainter base() => tester
+        .widget<CustomPaint>(
+          find.descendant(
+            of: find.byKey(const ValueKey(('board-edge-chunk', 0))),
+            matching: find.byType(CustomPaint),
+          ),
+        )
+        .painter!;
+    final previous = base();
+    final highlight = find.byKey(const ValueKey('board-edge-highlight'));
+    expect(highlight, findsNothing);
+    await render(boardTarget(BoardSection.service, 'role.clip0'));
+    expect(base().shouldRepaint(previous), isFalse);
+    final layer = find.descendant(
+      of: highlight,
+      matching: find.byType(CustomPaint),
     );
-    await tester.pumpAndSettle();
+    final recording = TestRecordingCanvas();
+    tester
+        .widget<CustomPaint>(layer)
+        .painter!
+        .paint(recording, tester.getSize(layer));
+    final painted = recording.invocations.where(
+      (op) => op.invocation.memberName == #drawPath,
+    );
+    // 远景只画直接相邻的三条出向、三条入向关系。
+    expect(painted, hasLength(6));
+    await render(boardTarget(BoardSection.link, 'link.clip.0.1'));
+    expect(highlight, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('board-edge:link.clip.0.1')),
+      findsOneWidget,
+    );
+    await render();
     expect(_clip(tester), isNull);
+    const label = ValueKey('board-edge:link.clip.0.1');
+    expect(find.byKey(label), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('board-kind:request')));
+    expect(browsed!.map((edge) => edge.id).toSet(), hasLength(300));
     final viewport = find.byType(InteractiveViewer);
     final camera = tester
         .widget<InteractiveViewer>(viewport)
@@ -43,6 +87,7 @@ void main() {
       await tester.tap(find.byTooltip('放大画板'));
       await tester.pumpAndSettle();
     }
+    expect(find.byKey(label), findsOneWidget);
     final first = _clip(tester)!;
     _expectCoverage(tester, viewport, camera, first);
 
@@ -60,6 +105,7 @@ void main() {
     await tester.tap(find.byTooltip('适配画板视图'));
     await tester.pumpAndSettle();
     expect(_clip(tester), isNull);
+    expect(find.byKey(label), findsNothing);
   });
 }
 

@@ -108,3 +108,52 @@ class ServiceLaunchGuide {
         '业务入口：在自己的包中实现 ServiceBusiness，通过 ServiceApplication.${plan.network ? "forProcess" : "forLocal"} 注入。受管文件有冲突时，先备份并迁出自定义改动，再恢复受管版本后生成。',
       ].join('\n\n');
 }
+
+/// 按装配后的真实消费点列出外部客户端，只展示材料引用键。
+extension ServiceExternalClients on ServiceAssemblyPlan {
+  List<String> externalClients(String id) {
+    String client(String role, String key) =>
+        '${processFor(role) ?? "本地进程"} · $role · $key';
+    return [
+      for (final e in kafkaBrokers.entries)
+        if (e.value.id == id)
+          client(e.key, materialKey('${e.key}.rpc.credentialsFile')),
+      for (final domain in stateDomains)
+        if (domain.component == id)
+          client(domain.owner,
+              materialKey('${domain.owner}.state.credentialsFile')),
+      for (final e in nacosDirectDirectories.entries)
+        if (e.value.id == id)
+          client(e.key, NacosDirectDirectoryPlan.materialKey(e.key)),
+      for (final directory in leaseDirectories)
+        if (directory.id == id)
+          for (final role in [directory.call.source, directory.call.target])
+            client(role, directory.clientKey(role)),
+      for (final config in csvConfigModules)
+        if (config.nacosSource?.backend.id == id)
+          client(config.spec.ownerRef, config.materialKey),
+      for (final route in logExports)
+        if (route.broker.id == id)
+          client(route.module.ownerRef, route.materialKey),
+      for (final route in logCollectors) ...[
+        if (route.broker.id == id)
+          client(route.module.ownerRef, route.kafkaMaterialKey),
+        if (route.clickhouse?.id == id)
+          client(route.module.ownerRef, route.clickhouseMaterialKey),
+        if (route.hadoop?.id == id)
+          client(route.module.ownerRef, route.hadoopMaterialKey),
+      ],
+      for (final e in nacosPublications.entries)
+        if (e.value.nodeRef == id)
+          client(e.key, materialKey('${e.key}.discovery.credentialsFile')),
+      for (final c in redisCacheModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in postgresqlRepositoryModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in mongoRepositoryModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in clickHouseViews)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+    ];
+  }
+}

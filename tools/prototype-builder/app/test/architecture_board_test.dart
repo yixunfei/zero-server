@@ -1155,6 +1155,8 @@ void main() {
     await preview();
     expect(find.text('可接受 7 条结构 · 待确认 1 行'), findsOneWidget);
     expect(find.textContaining('第 8 行待确认'), findsOneWidget);
+    expect(find.text('接入探针 → 目标探针'),findsOneWidget);
+    expect(find.text('服务 0 → 2　进程 0 → 1'),findsOneWidget);
     await _tap(tester, find.text('取消'));
     expect(_board(tester).snapshot.blueprint, same(before));
 
