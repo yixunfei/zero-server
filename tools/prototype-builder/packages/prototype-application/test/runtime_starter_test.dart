@@ -12,7 +12,7 @@ void main() {
     test('${starter.name} resolves through shared service assembly', () {
       final draft = starter.create(source);
       expect(draft.schemaVersion,
-          starter == RuntimeStarter.localCaches ? ModuleInstanceSpec.schemaVersion : '1.2.0');
+          starter.userData ? '1.2.0' : ModuleInstanceSpec.schemaVersion);
       final plan = ServiceAssemblyPlan.resolve(draft);
       expect(plan.diagnostics.where((issue) => issue.blocking), isEmpty);
       expect(draft.project.toJson(), source.project.toJson());

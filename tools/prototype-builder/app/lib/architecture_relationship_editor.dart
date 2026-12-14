@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'draft_session.dart';
 import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
@@ -222,6 +223,7 @@ class ArchitectureRelationshipEditorState
 
   @override
   Widget build(BuildContext context) {
+    DraftEditNotification.check(context);
     final theme = Theme.of(context);
     final link = widget.link;
     final type = _type;

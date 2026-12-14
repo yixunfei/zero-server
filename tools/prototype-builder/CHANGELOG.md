@@ -1,5 +1,9 @@
 # prototype-builder 更新记录
 
+## 2026-12-14 工作台与服务生成
+
+新增草稿退出保护、示例切换保留、画板侧栏收放和配置筛选。服务工程支持预览文件变化、检查外部测试配置和验证本地双缓存。详见[迁移说明](../../docs/migrations/20261214-builder-workbench.zh-CN.md)。
+
 ## 2026-12-01 生成配置、画布与容器产物专项
 
 工作台提供接收操作选择、默认方案预览和生效来源。画布支持关系线型、Kafka 重叠段聚合、节点尺寸和上下文菜单。生成审查增加按进程选择 Dockerfile 和按资源选择本地 Compose。[迁移说明](../../docs/migrations/20261201-prototype-builder-generation-quality.zh-CN.md)

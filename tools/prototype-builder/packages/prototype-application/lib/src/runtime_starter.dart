@@ -92,9 +92,7 @@ enum RuntimeStarter {
           );
     var draft = BlueprintDocument(
       // 参考用户数据仅由 v1 运行配方消费。
-      schemaVersion: this == localCaches ||
-              (!userData &&
-                  source.schemaVersion == ModuleInstanceSpec.schemaVersion)
+      schemaVersion: !userData
           ? ModuleInstanceSpec.schemaVersion
           : '1.2.0',
       project: source.project,

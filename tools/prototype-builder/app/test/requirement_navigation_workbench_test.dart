@@ -121,7 +121,10 @@ Future<void> review(WidgetTester tester) => tap(
   tester,
   find.descendant(
     of: find.byType(WorkbenchSidebar),
-    matching: find.text('审查与生成'),
+    matching:
+        tester.widget<WorkbenchSidebar>(find.byType(WorkbenchSidebar)).collapsed
+        ? find.byTooltip('审查与生成')
+        : find.text('审查与生成'),
   ),
 );
 

@@ -27,6 +27,26 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
     RuntimeStarter.custom,
     RuntimeStarter.localCaches,
   ];
+  final _previews =
+      <RuntimeStarter, ({BlueprintDocument draft, String name})>{};
+  String? _capacityInput;
+  String? _filter;
+  static const _filters = [
+    '单进程',
+    '多进程',
+    'TCP',
+    'WebSocket',
+    'Kafka',
+    'PostgreSQL',
+  ];
+  bool _matches(RuntimeStarter starter) => switch (_filter) {
+    '单进程' => !starter.kafka,
+    '多进程' || 'Kafka' => starter.kafka,
+    'PostgreSQL' => starter.persistent,
+    'TCP' => starter.transports.contains('tcp'),
+    'WebSocket' => starter.transports.contains('websocket'),
+    _ => true,
+  };
   final _name = TextEditingController();
   final _capacity = GlobalKey<LocalCacheCapacityEditorState>();
   RuntimeStarter? _starter;
@@ -44,9 +64,16 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
     if (_starter == starter) return;
     setState(() {
       _error = null;
+      if (_starter case final current?) {
+        _previews[current] = (draft: _draft!, name: _name.text);
+        if (current == RuntimeStarter.localCaches) {
+          _capacityInput = _capacity.currentState?.input;
+        }
+      }
       _starter = starter;
-      _draft = starter.create(widget.source);
-      _name.text = _draft!.architecture.roles.first.name;
+      final previous = _previews[starter];
+      _draft = previous?.draft ?? starter.create(widget.source);
+      _name.text = previous?.name ?? _draft!.architecture.roles.first.name;
     });
   }
 
@@ -103,13 +130,44 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
               title: const Text('其他可运行起点'),
               children: [
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: 6,
                   children: [
-                    for (final example in RuntimeStarter.values)
-                      if (!_featured.contains(example)) _choice(example),
+                    for (final filter in _filters)
+                      FilterChip(
+                        label: Text(filter),
+                        selected: _filter == filter,
+                        onSelected: (active) =>
+                            setState(() => _filter = active ? filter : null),
+                      ),
                   ],
                 ),
+                for (final group in RuntimeStarterGroup.values)
+                  if (RuntimeStarter.values.any(
+                    (s) =>
+                        s.group == group &&
+                        !_featured.contains(s) &&
+                        _matches(s),
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(group.label, style: theme.textTheme.labelLarge),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final example in RuntimeStarter.values)
+                                if (example.group == group &&
+                                    !_featured.contains(example) &&
+                                    _matches(example))
+                                  _choice(example),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
               ],
             ),
           ],
@@ -140,17 +198,20 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
         children: [
           Text(starter.description),
           const Text('示例预览'),
+          if (starter.userData) const Text('参考用户数据使用 v1 蓝图，暂不支持 v2 模块实例。'),
           Text(
             '结构 · ${roles.map((role) => role.name).join(' → ')}'
             ' · ${starter.transports.isEmpty ? '本地执行' : starter.transports.map((value) => value.toUpperCase()).join(' / ')}',
           ),
-          Text('启动依赖 · ${external.isEmpty ? 'Java 21 / Maven' : 'Java 21 / Maven、${external.join('、')}'}'),
+          Text(
+            '启动依赖 · ${external.isEmpty ? 'Java 21 / Maven' : 'Java 21 / Maven、${external.join('、')}'}',
+          ),
           Text(
             starter.transports.isEmpty
                 ? starter == RuntimeStarter.localCaches
-                      ? '运行入口 · 本地执行，检查两组缓存的容量和数据隔离。'
-                      : '运行入口 · 本地执行一次框架探针。'
-                : '运行入口 · 启动应用进程后连接所选端点，执行一次请求探针。',
+                      ? '独立自检 · 运行 LocalCacheProbe 验证容量、隔离与关闭。'
+                      : '运行入口 · 完成本地装配，输出 LOCAL_COMPLETE 并关闭。'
+                : '运行入口 · 准备外部身份文件，启动后核对 SERVICE_READY 和监听端口。',
           ),
           const SizedBox(height: 12),
           TextField(
@@ -178,6 +239,7 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
             const Text('快速缓存 · 可调容量   /   参考缓存 · 2048 条'),
             LocalCacheCapacityEditor(
               key: _capacity,
+              initialInput: _capacityInput,
               blueprint: draft,
               moduleId: RuntimeStarter.fastCacheId,
               exampleDefault: RuntimeStarter.fastCacheDefaultCapacity,
@@ -202,6 +264,10 @@ class _RuntimeStarterPickerState extends State<RuntimeStarterPicker> {
                 ),
               TextButton(
                 onPressed: () => setState(() {
+                  _previews.remove(starter);
+                  if (starter == RuntimeStarter.localCaches) {
+                    _capacityInput = null;
+                  }
                   _starter = null;
                   _draft = null;
                   _error = null;

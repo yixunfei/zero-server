@@ -53,6 +53,7 @@ export 'src/architecture_subgraph_copy.dart';
 export 'src/runtime_starter.dart';
 export 'src/architecture_dependency.dart';
 export 'src/service_assembly_plan.dart';
+export 'src/service_launch_guide.dart';
 export 'src/service_container_deployment.dart';
 export 'src/nacos_direct_directory_plan.dart';
 export 'src/lease_directory_plan.dart';

@@ -27,6 +27,8 @@ class ServiceConfigurationEditor extends StatefulWidget {
 class _ServiceConfigurationEditorState
     extends State<ServiceConfigurationEditor> {
   String? _serviceId;
+  String _query = '';
+  bool _changedOnly = false;
 
   @override
   Widget build(BuildContext context) {
@@ -132,7 +134,23 @@ class _ServiceConfigurationEditorState
                   ],
                   onChanged: (value) => setState(() => _serviceId = value),
                 ),
-              for (final diagnostic in configuration!.diagnostics)
+              if (configuration!.values.isNotEmpty) ...[
+                TextField(
+                  key: const ValueKey('service-parameter-search'),
+                  decoration: const InputDecoration(
+                    labelText: '搜索参数名称或路径',
+                    prefixIcon: Icon(Icons.search),
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _query = value.trim().toLowerCase()),
+                ),
+                FilterChip(
+                  label: const Text('只看已改项'),
+                  selected: _changedOnly,
+                  onSelected: (v) => setState(() => _changedOnly = v),
+                ),
+              ],
+              for (final diagnostic in configuration.diagnostics)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
@@ -143,14 +161,23 @@ class _ServiceConfigurationEditorState
                   ),
                 ),
               if (configuration.values.values.where(_matches).isEmpty)
-                const Text('当前职责没有这类运行参数。'),
+                Text(
+                  _query.isNotEmpty || _changedOnly
+                      ? '没有匹配的参数。'
+                      : '当前职责没有这类运行参数。',
+                ),
               for (final effective in configuration.values.values.where(
                 (p) =>
                     _matches(p) &&
-                    (!p.parameter.advanced || widget.parameterPrefix != null),
+                    (!p.parameter.advanced ||
+                        widget.parameterPrefix != null ||
+                        _query.isNotEmpty ||
+                        _changedOnly),
               ))
                 _editor(effective, selected.id, configuration),
               if (widget.parameterPrefix == null &&
+                  _query.isEmpty &&
+                  !_changedOnly &&
                   configuration.values.values.any((p) => p.parameter.advanced))
                 ExpansionTile(
                   key: ValueKey('advanced-runtime:${selected.id}'),
@@ -186,8 +213,13 @@ class _ServiceConfigurationEditorState
   }
 
   bool _matches(EffectiveRuntimeParameter effective) =>
-      widget.parameterPrefix == null ||
-      effective.parameter.path.startsWith(widget.parameterPrefix!);
+      (widget.parameterPrefix == null ||
+          effective.parameter.path.startsWith(widget.parameterPrefix!)) &&
+      (widget.focusedIssue?.path ==
+              'configuration.${effective.parameter.path}' ||
+          ((!_changedOnly || effective.source != 'catalog.default') &&
+              (effective.parameter.label.toLowerCase().contains(_query) ||
+                  effective.parameter.path.toLowerCase().contains(_query))));
 
   Widget _editor(
     EffectiveRuntimeParameter effective,

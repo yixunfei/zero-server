@@ -97,6 +97,16 @@ class GenerationReadiness {
 
   bool get ready => profileId != null && blockers.isEmpty;
 
+  /// 工作台须确认本次源码目录。已保存的绑定仍由写入前快照核对。
+  ServiceSourceState sourceState(BlueprintDocument blueprint,
+      {required bool? matchesReview}) {
+    if (!ServiceAssemblyPlan.applies(blueprint)) return ServiceSourceState.unneeded;
+    if (matchesReview == true) return ServiceSourceState.confirmed;
+    if (matchesReview == false) return ServiceSourceState.outdated;
+    return ServiceSourceState.hasSnapshot(blueprint)
+        ? ServiceSourceState.reopen : ServiceSourceState.first;
+  }
+
   bool get isIdentityRoom => profileId == identityRoomProfileId;
 
   /// 当前是否为账号/房间组合（含或不含启动配置）。
@@ -867,4 +877,14 @@ class GenerationReadinessUseCase {
       ));
     }
   }
+}
+
+/// 来源审查和装配准入相互独立，视图及导航历史不参与判断。
+enum ServiceSourceState {
+  unneeded, first, reopen, outdated, confirmed;
+
+  static const repositoryId = 'repository.working-tree';
+  static bool hasSnapshot(BlueprintDocument blueprint) =>
+      blueprint.artifacts.any((a) => a.id == repositoryId);
+  bool get requiresReview => this != unneeded && this != confirmed;
 }

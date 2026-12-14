@@ -275,8 +275,12 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   Offset _point(Offset global) =>
       _transform.toScene(_viewport.globalToLocal(global));
 
-  void _center(Offset point, double scale) {
-    final origin = _viewport.size.center(Offset.zero) - point * scale;
+  Size? _lastViewportSize;
+  bool _followViewport = true;
+
+  void _center(Offset point, double scale, {double offsetY = 0}) {
+    final origin =
+        _viewport.size.center(Offset.zero) + Offset(0, offsetY) - point * scale;
     _transform.value = Matrix4.identity()
       ..setEntry(0, 0, scale)
       ..setEntry(1, 1, scale)
@@ -296,6 +300,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   void _startPan(ScaleStartDetails details) {
+    _followViewport = false;
     final down = _mouseDown;
     if (down == null || details.pointerCount != 1) return;
     // 视口赢得手势后补上跨越识别阈值的位移。拖动节点或拉线时不会进入这里。
@@ -312,6 +317,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   void _fit() {
+    _followViewport = true;
     final nodes = _bounds(_rects.values);
     if (nodes == null) {
       _center(_canvasOrigin + _viewport.size.center(Offset.zero), 1);
@@ -334,7 +340,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
           (available.height - 80) / math.max(1, bounds.height),
         )
         .clamp(_minScale, 1.0);
-    _center(bounds.center, scale);
+    _center(bounds.center, scale, offsetY: -16);
   }
 
   void _revealSubgraph(Set<String> ids) {
@@ -408,6 +414,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   void _zoom(double ratio) {
+    _followViewport = false;
     final scale = (_transform.value.getMaxScaleOnAxis() * ratio).clamp(
       _minScale,
       _maxScale,
@@ -680,9 +687,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         onPointerDown: (_) {
           if (widget.keepEditorFocus?.call() != true) _keyboard.requestFocus();
         },
-        child: _baseStrokes.length >= _edgeClipThreshold
-            ? LayoutBuilder(builder: _layoutEdgeViewport)
-            : _viewportScene(context),
+        child: LayoutBuilder(builder: _layoutEdgeViewport),
       ),
     ),
   );
@@ -699,10 +704,19 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   Widget _layoutEdgeViewport(BuildContext context, BoxConstraints constraints) {
-    _edgeViewport = (
-      size: constraints.biggest,
-      dpr: MediaQuery.devicePixelRatioOf(context),
-    );
+    final size = constraints.biggest;
+    if (_lastViewportSize != null &&
+        size != _lastViewportSize &&
+        _followViewport) {
+      _afterLayout(() {
+        if (_followViewport && _moving == null && _wire == null) _fit();
+      });
+    }
+    _lastViewportSize = size;
+    if (_baseStrokes.length < _edgeClipThreshold) {
+      return _viewportScene(context);
+    }
+    _edgeViewport = (size: size, dpr: MediaQuery.devicePixelRatioOf(context));
     _updateEdgePaintClip();
     return _viewportScene(context);
   }
@@ -945,8 +959,10 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                           ?.id,
                       viewport: viewport,
                       transform: _transform,
-                      onCenter: (point) =>
-                          _center(point, _transform.value.getMaxScaleOnAxis()),
+                      onCenter: (point) {
+                        _followViewport = false;
+                        _center(point, _transform.value.getMaxScaleOnAxis());
+                      },
                     ),
                   ),
                 );
@@ -2134,9 +2150,22 @@ class _EdgePainter extends CustomPainter {
         canvas.drawLine(backwards - side, tip.position, pen);
       }
       if (edge.kind == BoardRelationshipKind.request) {
-        canvas.drawPath(stroke.responseArrow, pen);
+        canvas.drawPath(
+          stroke.responseArrow,
+          Paint()
+            ..color = pen.color.withValues(alpha: 0.58)
+            ..strokeWidth = pen.strokeWidth * 0.75
+            ..style = PaintingStyle.stroke,
+        );
       } else if (edge.kind == BoardRelationshipKind.access && tip != null) {
-        canvas.drawRect(Rect.fromCenter(center: tip.position - tip.vector * 11, width: 5, height: 5), endpoint);
+        canvas.drawRect(
+          Rect.fromCenter(
+            center: tip.position - tip.vector * 11,
+            width: 5,
+            height: 5,
+          ),
+          endpoint,
+        );
       }
       final label = labelBounds[index].center;
       if (label != stroke.labelAnchor) {

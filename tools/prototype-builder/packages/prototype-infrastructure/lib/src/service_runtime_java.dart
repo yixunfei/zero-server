@@ -284,6 +284,8 @@ Map<String, String> serviceRuntimeJavaFiles(ServiceAssemblyPlan plan,
         requestPorts: requestPorts,
         cacheAccesses: plan.localCacheAccesses,
         discovery: discovery),
+    if (ServiceLaunchGuide(plan).cacheProbe)
+      '${prefix}LocalCacheProbe.java': localCacheProbeJava,
     if (localCache || cacheModules)
       '${prefix}ServiceLocalCache.java': serviceLocalCacheJava,
     if (redisCache) ...{
@@ -373,6 +375,8 @@ Map<String, String> serviceRuntimeJavaFiles(ServiceAssemblyPlan plan,
           serviceReplicaNetworkBudgetsJava(replicaBudgets),
     '${prefix}ServiceApplication.java': _applicationJava(
             definitions,
+            {for(final ref in plan.materialReferences.values)
+              if(ref.field == ServiceMaterialReference.identityField) ref.roleId:ref.externalKey},
             network,
             data,
             push,
@@ -615,6 +619,7 @@ const _localApplicationEntry =
 
 String _applicationJava(
         String definitions,
+        Map<String,String> identityKeys,
         bool network,
         bool data,
         bool push,
@@ -707,6 +712,11 @@ public final class ServiceApplication implements AutoCloseable {
         ${calls ? 'callRuntime = new ServiceCallRuntime(settings);' : ''}
         ${tracing ? 'callRuntime.prepareTracing(activeServices);' : ''}
         ${network ? '''var credentials = new LinkedHashMap<String, ServiceCredentials>();
+        var identityKeys = Map.ofEntries(${identityKeys.entries.map((e)=>'Map.entry(${jsonEncode(e.key)}, ${jsonEncode(e.value)})').join(', ')});
+        var missing = activeServices.stream().filter(ServiceSpec::remote)
+            .filter(spec -> settings.text(spec.id() + ".credentialsFile").isBlank())
+            .map(spec -> identityKeys.get(spec.id())).toList();
+        if (!missing.isEmpty()) throw new IllegalArgumentException("external credentials file required: " + missing);
         var networksPrepared = new LinkedHashMap<String, ServiceNetwork.Prepared>();
         for (var spec : activeServices) if (spec.remote()) {
             if (!ServiceEndpoints.forService(spec.id()).isEmpty()) {

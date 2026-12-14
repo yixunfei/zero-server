@@ -23,6 +23,29 @@ void main() {
     if (await parent.exists()) await parent.delete(recursive: true);
   });
 
+  test('preview never creates the root and rechecks conflicts at write time', () async {
+    final preview = SafeProjectWriter(previewOnly:true);
+    final first = _project([_file('a','old'),_file('b','old')]);
+    final next = _project([_file('a','new'),_file('c','new')]);
+    expect((await preview.write(output.path,first)).created,['a','b']);
+    expect(output.existsSync(),isFalse);
+    await writer.write(output.path,first);
+    final report = await preview.write(output.path,next);
+    expect(report.created,['c']);
+    expect(report.updated,['a']);
+    expect(report.removed,['b']);
+    final a=File(path.join(output.path,'a'));
+    expect(a.readAsStringSync(),'old');
+    expect(File(path.join(output.path,'b')).existsSync(),isTrue);
+    expect(File(path.join(output.path,'c')).existsSync(),isFalse);
+    await a.writeAsString('edited');
+    for(final port in [writer,preview]){
+      await expectLater(port.write(output.path,next),throwsA(isA<ProjectGenerationException>()
+        .having((e)=>e.failureKind,'kind',ProjectGenerationFailureKind.managedFileModified)));
+    }
+    expect(a.readAsStringSync(),'edited');
+  });
+
   test('writes files and deterministic ownership manifest', () async {
     final report = await writer.write(
         output.path,

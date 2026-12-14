@@ -13,11 +13,14 @@ enum WorkbenchExportAction { blueprint, catalog }
 
 /// 左侧五阶段导航：显示用户任务和真实进度，目录细项留在阶段内部。
 class WorkbenchSidebar extends StatelessWidget {
+  final bool collapsed;
+  final VoidCallback? onToggle;
   final int currentStep;
   final BlueprintDocument blueprint;
   final CatalogSnapshot catalog;
   final CompositionPlan plan;
   final GenerationReadiness readiness;
+  final bool starting;
   final bool awaitingSource;
   final ServiceAssemblyPlan? serviceAssembly;
   final ValueChanged<int> onStepSelected;
@@ -26,10 +29,13 @@ class WorkbenchSidebar extends StatelessWidget {
   const WorkbenchSidebar({
     super.key,
     required this.currentStep,
+    this.collapsed = false,
+    this.onToggle,
     required this.blueprint,
     required this.catalog,
     required this.plan,
     required this.readiness,
+    this.starting = false,
     this.awaitingSource = false,
     this.serviceAssembly,
     required this.onStepSelected,
@@ -38,6 +44,44 @@ class WorkbenchSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (collapsed) {
+      return Material(
+        color: context.workbenchColors.surfaceContainerLowest,
+        child: SizedBox(
+          width: 64,
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              IconButton(
+                tooltip: '展开阶段导航',
+                onPressed: onToggle,
+                icon: const Icon(Icons.menu),
+              ),
+              TextButton(onPressed: onQuickStart, child: const Text('开始')),
+              const Divider(),
+              Expanded(
+                child: ListView(
+                  children: [
+                    for (final (index, step) in workflowSteps.indexed)
+                      IconButton(
+                        tooltip: step.title,
+                        onPressed: () => onStepSelected(index),
+                        icon: Icon(step.icon),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '查看审查与生成',
+                onPressed: () => onStepSelected(workflowSteps.length - 1),
+                icon: const Icon(Icons.fact_check_outlined),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      );
+    }
     return Container(
       width: 296,
       color: context.workbenchColors.surfaceContainerLowest,
@@ -45,6 +89,12 @@ class WorkbenchSidebar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (onToggle != null)
+            IconButton(
+              tooltip: '收起阶段导航',
+              onPressed: onToggle,
+              icon: const Icon(Icons.menu_open),
+            ),
           _brand(context),
           const SizedBox(height: 18),
           Expanded(child: _stepList(context)),
@@ -101,14 +151,17 @@ class WorkbenchSidebar extends StatelessWidget {
     for (var index = 0; index < workflowSteps.length; index++) {
       final step = workflowSteps[index];
       final selected = currentStep == index;
-      final progress = stepProgress(
-        step: step,
-        blueprint: blueprint,
-        catalog: catalog,
-        plan: plan,
-        readiness: readiness,
-        serviceAssembly: serviceAssembly,
-      );
+      final progress = starting && step.kind == StepKind.review
+          ? const StepProgress(WorkbenchStepState.todo, '待设计')
+          : stepProgress(
+              step: step,
+              blueprint: blueprint,
+              catalog: catalog,
+              plan: plan,
+              readiness: readiness,
+              awaitingSource: awaitingSource,
+              serviceAssembly: serviceAssembly,
+            );
       entries.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -205,8 +258,10 @@ class WorkbenchSidebar extends StatelessWidget {
 
   Widget _status(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final ready = readiness.ready;
-    final label = awaitingSource
+    final ready = readiness.ready && !awaitingSource;
+    final label = starting
+        ? '选择示例或从空白画板开始'
+        : awaitingSource
         ? '设计已准入 · 待来源审查'
         : ready
         ? '可以生成运行工程'
@@ -266,10 +321,12 @@ class WorkbenchHeader extends StatelessWidget {
   final BlueprintDocument blueprint;
   final CompositionPlan plan;
   final GenerationReadiness readiness;
+  final bool starting;
   final bool awaitingSource;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
   final VoidCallback onOverview;
+  final String draftStatus;
   final bool boardVisible;
   final VoidCallback? onToggleBoard;
   final VoidCallback onPreview;
@@ -290,10 +347,12 @@ class WorkbenchHeader extends StatelessWidget {
     required this.blueprint,
     required this.plan,
     required this.readiness,
+    this.starting = false,
     this.awaitingSource = false,
     required this.onPrevious,
     required this.onNext,
     required this.onOverview,
+    this.draftStatus = '',
     this.boardVisible = false,
     this.onToggleBoard,
     required this.onPreview,
@@ -352,7 +411,7 @@ class WorkbenchHeader extends StatelessWidget {
                 children: [
                   Text(
                     boardVisible
-                        ? '架构画板'
+                        ? blueprint.project.name
                         : stepIndex == 0
                         ? '开始'
                         : step.title,
@@ -364,7 +423,8 @@ class WorkbenchHeader extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    boardVisible ? '服务器、内部模块与通信' : step.purpose,
+                    draftStatus,
+                    key: const ValueKey('draft-status'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -375,37 +435,43 @@ class WorkbenchHeader extends StatelessWidget {
                 ],
               ),
             ),
-            if (!veryCompact) ...[
-              Tooltip(
-                message: requirements.explanation,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '在线需求 ${requirements.online}',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      Text(
-                        '文字需求 ${requirements.text}',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: context.workbenchColors.onSurfaceVariant,
+            if (!veryCompact && !starting) ...[
+              if (boardVisible)
+                Text(
+                  '${blueprint.architecture.roles.length} 个服务 · ${blueprint.architecture.moduleInstances.length} 个模块',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                )
+              else
+                Tooltip(
+                  message: requirements.explanation,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '在线需求 ${requirements.online}',
+                          style: const TextStyle(fontSize: 11),
                         ),
-                      ),
-                      Text(
-                        '本地能力 ${requirements.local}',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: context.workbenchColors.onSurfaceVariant,
+                        Text(
+                          '文字需求 ${requirements.text}',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: context.workbenchColors.onSurfaceVariant,
+                          ),
                         ),
-                      ),
-                    ],
+                        Text(
+                          '本地能力 ${requirements.local}',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: context.workbenchColors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
               _Metric(
                 label: '阻断',
                 value: '${readiness.blockers.length}',
@@ -413,7 +479,11 @@ class WorkbenchHeader extends StatelessWidget {
               ),
               _Metric(
                 label: '运行工程',
-                value: awaitingSource ? '待审查' : readiness.ready ? '就绪' : '未就绪',
+                value: awaitingSource
+                    ? '待审查'
+                    : readiness.ready
+                    ? '就绪'
+                    : '未就绪',
                 warning: awaitingSource || !readiness.ready,
               ),
               const SizedBox(width: 10),
@@ -462,9 +532,11 @@ class WorkbenchHeader extends StatelessWidget {
               PopupMenuButton<Object>(
                 key: const ValueKey('workbench-appearance'),
                 tooltip: showSettingsDefaults ? '工作台设置' : '外观',
-                icon: Icon(showSettingsDefaults
-                    ? Icons.settings_outlined
-                    : Icons.brightness_6_outlined),
+                icon: Icon(
+                  showSettingsDefaults
+                      ? Icons.settings_outlined
+                      : Icons.brightness_6_outlined,
+                ),
                 onSelected: (action) {
                   if (action is ThemeMode) {
                     onAppearanceChanged?.call(action);

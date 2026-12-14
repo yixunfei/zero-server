@@ -13,6 +13,7 @@ import 'architecture_board_scope_migration.dart';
 import 'architecture_board_inspector.dart';
 import 'architecture_board_find.dart';
 import 'architecture_board_model.dart';
+import 'draft_session.dart';
 import 'architecture_board_operation_editor.dart';
 import 'architecture_board_port_editor.dart';
 import 'architecture_board_reference.dart';
@@ -82,6 +83,9 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
   late BoardTarget? _selected = _existingTarget(widget.initialTarget);
   Set<String> _selectedNodes = const {};
   bool _showDeployment = false;
+  bool _narrow = false;
+  bool? _inspectorOpen;
+  double _inspectorWidth = 350;
   String? _armed;
   String? _explicitPlacement;
   Set<String> _placedSubgraph = const {};
@@ -188,6 +192,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
 
   void _select(BoardTarget? target, {Set<String> nodes = const {}}) {
     setState(() {
+      if (target != null || nodes.isNotEmpty) _inspectorOpen = true;
       _selected = target;
       _selectedNodes = Set.unmodifiable(nodes);
       _pending = null;
@@ -241,6 +246,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       _selected = null;
       _selectedNodes = const {};
       _armed = null;
+      _inspectorOpen = true;
       _pending = (
         source: source,
         target: target,
@@ -504,6 +510,9 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       _report(failure.message);
     }
   }
+
+  void describeArchitecture() =>
+      afterDiscard(() => _previewDescription(_cachedGraph));
 
   Future<void> _previewDescription(BoardGraph graph) async {
     final snapshot = widget.snapshot;
@@ -1218,10 +1227,17 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     final view = widget.snapshot.view;
     final input = (_design.architecture, widget.plan, widget.readiness);
     if (_graphInput != input) {
-      _cachedGraph = BoardGraph.project(_design.architecture, [
-        ...widget.plan.diagnostics,
-        for (final issue in widget.readiness.blockers) ?issue.diagnostic,
-      ], layout ?? const BoardLayout.empty());
+      _cachedGraph = BoardGraph.project(
+        _design.architecture,
+        [
+          ...widget.plan.diagnostics,
+          for (final issue in widget.readiness.blockers) ?issue.diagnostic,
+        ],
+        layout ?? const BoardLayout.empty(),
+        assembly: _design.architecture.components.isEmpty
+            ? null
+            : widget.serviceAssembly(),
+      );
       if (_selectedNodes.isNotEmpty) {
         final valid = _selectedNodes
             .where(
@@ -1239,6 +1255,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       );
     }
     _graphView = view;
+    DraftEditNotification.check(context);
     final graph = _cachedGraph;
     return CallbackShortcuts(
       bindings: {
@@ -1427,6 +1444,16 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
           icon: const Icon(Icons.fact_check_outlined),
           label: Text(widget.returningToReview ? '返回审查' : '审查设计'),
         ),
+        IconButton(
+          key: const ValueKey('board-toggle-inspector'),
+          tooltip: '显示或收起属性',
+          onPressed: () => setState(
+            () => _inspectorOpen =
+                !(_inspectorOpen ??
+                    (!_narrow || _selected != null || _pending != null)),
+          ),
+          icon: const Icon(Icons.view_sidebar_outlined),
+        ),
         PopupMenuButton<String>(
           tooltip: '画板工具',
           onSelected: (action) => afterDiscard(
@@ -1581,24 +1608,66 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
           );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final horizontal = constraints.maxWidth >= 850;
-        return Flex(
-          direction: horizontal ? Axis.horizontal : Axis.vertical,
+        final wide = constraints.maxWidth >= 920;
+        _narrow = !wide;
+        final open =
+            _inspectorOpen ?? (wide || _selected != null || _pending != null);
+        final panel = _inspectorWidth.clamp(
+          300.0,
+          constraints.maxWidth.clamp(300.0, 540.0),
+        );
+        final relation = _showDeployment
+            ? graph.relationships[_selected?.id]
+            : null;
+        return Stack(
+          fit: StackFit.expand,
           children: [
-            Expanded(child: scene),
-            horizontal
-                ? const VerticalDivider(width: 1)
-                : const Divider(height: 1),
-            Flexible(
-              flex: horizontal ? 0 : 1,
-              fit: FlexFit.tight,
-              child: SizedBox(
-                width: horizontal
-                    ? (constraints.maxWidth >= 1250 ? 410 : 350)
-                    : null,
-                child: inspector,
+            Positioned.fill(right: wide && open ? panel + 1 : 0, child: scene),
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              width: panel,
+              child: Visibility(
+                visible: open,
+                maintainState: true,
+                child: Material(
+                  elevation: wide ? 0 : 8,
+                  child: Column(
+                    children: [
+                      if (relation != null)
+                        TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _showDeployment = false),
+                          icon: const Icon(Icons.hub_outlined),
+                          label: Text('回到逻辑图 · ${relation.direction}'),
+                        ),
+                      Expanded(child: inspector),
+                    ],
+                  ),
+                ),
               ),
             ),
+            if (open)
+              Positioned(
+                right: panel - 3,
+                top: 0,
+                bottom: 0,
+                width: 7,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragUpdate: (d) => setState(
+                      () => _inspectorWidth = (panel - d.delta.dx).clamp(
+                        300.0,
+                        540.0,
+                      ),
+                    ),
+                    child: const Center(child: VerticalDivider(width: 1)),
+                  ),
+                ),
+              ),
           ],
         );
       },

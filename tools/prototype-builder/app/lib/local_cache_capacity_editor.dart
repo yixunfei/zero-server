@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'draft_session.dart';
 import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
@@ -11,6 +12,7 @@ class LocalCacheCapacityEditor extends StatefulWidget {
   final String moduleId;
   final int? exampleDefault;
   final VoidCallback? onLocateSource;
+  final String? initialInput;
   final ValueChanged<BlueprintDocument> onChanged;
 
   const LocalCacheCapacityEditor({
@@ -19,6 +21,7 @@ class LocalCacheCapacityEditor extends StatefulWidget {
     required this.moduleId,
     this.exampleDefault,
     this.onLocateSource,
+    this.initialInput,
     required this.onChanged,
   });
 
@@ -47,7 +50,10 @@ class LocalCacheCapacityEditorState extends State<LocalCacheCapacityEditor> {
   void initState() {
     super.initState();
     _load();
+    if (widget.initialInput case final input?) _controller.text = input;
   }
+
+  String get input => _controller.text;
 
   @override
   void didUpdateWidget(covariant LocalCacheCapacityEditor oldWidget) {
@@ -145,6 +151,7 @@ class LocalCacheCapacityEditorState extends State<LocalCacheCapacityEditor> {
 
   @override
   Widget build(BuildContext context) {
+    DraftEditNotification.check(context);
     final effective = _effective;
     final error = _error ?? _current?.diagnostics.firstOrNull?.explanation;
     if (effective == null) {

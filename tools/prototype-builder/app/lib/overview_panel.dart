@@ -9,6 +9,7 @@ import 'workbench_appearance.dart';
 class OverviewPanel extends StatelessWidget {
   final BlueprintDocument blueprint;
   final CompositionPlan plan;
+  final bool awaitingSource;
   final GenerationReadiness readiness;
   final ValueChanged<String> onOpenStep;
   final VoidCallback onOpenArchitectureOverview;
@@ -20,6 +21,7 @@ class OverviewPanel extends StatelessWidget {
     required this.blueprint,
     required this.plan,
     required this.readiness,
+    this.awaitingSource = false,
     required this.onOpenStep,
     required this.onOpenArchitectureOverview,
     required this.onOpenQuickStart,
@@ -101,18 +103,20 @@ class OverviewPanel extends StatelessWidget {
             Row(
               children: [
                 Icon(
-                  readiness.ready
+                  readiness.ready && !awaitingSource
                       ? Icons.check_circle_outline
                       : Icons.pending_actions_outlined,
                   size: 15,
-                  color: readiness.ready
+                  color: readiness.ready && !awaitingSource
                       ? colors.primary
                       : context.workbenchWarning,
                 ),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    readiness.ready
+                    awaitingSource
+                        ? '待来源审查'
+                        : readiness.ready
                         ? '可以生成运行工程'
                         : '还缺 ${readiness.blockers.length} 项条件',
                     style: const TextStyle(fontSize: 11),

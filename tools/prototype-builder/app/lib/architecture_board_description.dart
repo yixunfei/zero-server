@@ -20,6 +20,11 @@ class ArchitectureBoardDescription extends StatefulWidget {
 
 class _ArchitectureBoardDescriptionState
     extends State<ArchitectureBoardDescription> {
+  static const _example =
+      'runtime online singleProcess\n'
+      'service role.entry server 接入服务\n'
+      'place role.entry process.main\n'
+      'listen role.entry tcp plaintext 0';
   static const _planning = StructuredArchitectureDescription();
   final _input = TextEditingController();
   final _port = TextEditingController();
@@ -126,11 +131,20 @@ class _ArchitectureBoardDescriptionState
           children: [
             const Text('填写明确的结构声明，每行一条。其他文字保留为待确认项。'),
             const SizedBox(height: 8),
-            const Text(
-              'runtime online singleProcess\n'
-              'service role.entry server 接入服务\n'
-              'place role.entry process.main\n'
-              'listen role.entry tcp plaintext 0',
+            const Text(_example),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.playlist_add),
+                onPressed: () => setState(() {
+                  _clear();
+                  _input.text = [
+                    if (_input.text.isNotEmpty) _input.text,
+                    _example,
+                  ].join('\n');
+                }),
+                label: const Text('插入结构示例'),
+              ),
             ),
             TextField(
               key: const ValueKey('board-description-source'),

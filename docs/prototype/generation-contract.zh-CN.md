@@ -1,5 +1,11 @@
 # 生成交付与验收约定
 
+## 2026-12-14 服务生成的来源与预览
+
+桌面端按设计内容跟踪来源确认，画板布局只参与草稿保存。CLI 的 `--preview` 与写入使用同一来源检查、渲染及文件归属规则。成功预览返回 `status=preview` 和文件差异，实际写入仍重新检查。首次自动绑定与已匹配快照分别返回 `automaticFirstBinding` 和 `matchedSnapshot`。两种成功回执均保留 `runtimeVerifiedByThisCommand=false` 与 `productionReady=false`。
+
+装配结果决定外部材料键、构建和启动步骤。测试配置预检只检查必填键，隔离服务仍需实际运行。旧输入、冲突恢复、命令和复验见[0.x 迁移说明](../migrations/20261214-builder-workbench.zh-CN.md)。
+
 新建跨进程 HTTPS POST 关系时，画板与 CLI 可直接选择已声明的只读提供端口。签名材料、TLS 身份与信任由部署提供，生成的操作类供业务调用与注入。旧关系迁移和回放输入见 [HTTPS 操作契约](../migrations/20261202-https-operation-selection.zh-CN.md)。
 
 ## 2026-12-02 草稿保存与工程再生成

@@ -108,12 +108,29 @@ class RepositoryGenerationService {
     final metadata = jsonDecode(snapshot.manifest) as Map<String, dynamic>;
     return ArtifactSource(
         kind: SourceKind.local,
-        id: 'repository.working-tree',
+        id: ServiceSourceState.repositoryId,
         version: metadata['version'] as String,
         digest: metadata['snapshotSha256'] as String,
         license: 'MIT',
         relativeRoot: 'vendor',
         metadata: const {'manifest': 'reports/repository-source.json'});
+  }
+
+  /// 预览不授予写权限；实际生成重新读取源码并在事务锁内再次检查文件。
+  Future<ProjectWriteReport> preview({
+    required String repositoryRoot,
+    required String outputDirectory,
+    required BlueprintDocument blueprint,
+    required CatalogSnapshot catalog,
+  }) {
+    final current = writer;
+    if (current is! SafeProjectWriter) {
+      throw const ProjectGenerationException('当前写入端口不支持只读预览。');
+    }
+    return RepositoryGenerationService(sourceLoader:sourceLoader,writer:SafeProjectWriter(
+      fileSystem:current.fileSystem,requireExistingProject:current.requireExistingProject,
+      previewOnly:true)).generate(repositoryRoot:repositoryRoot,outputDirectory:outputDirectory,
+      blueprint:blueprint,catalog:catalog);
   }
 
   /// 生成所选仓库快照支持的运行工程；不得把输出放在源码根或其祖先。

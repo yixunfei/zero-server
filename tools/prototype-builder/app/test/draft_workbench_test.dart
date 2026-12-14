@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+import 'package:prototype_application/prototype_application.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prototype_builder_app/architecture_board.dart';
 import 'package:prototype_builder_app/blueprint_file_actions.dart';
@@ -19,6 +22,7 @@ class _Drafts implements BlueprintDraftStorePort {
   int loads = 0;
   Completer<void>? pendingSave;
   int saves = 0;
+  bool failSave = false;
 
   @override
   Future<List<BlueprintDraftInfo>> listDrafts() async => [
@@ -36,6 +40,7 @@ class _Drafts implements BlueprintDraftStorePort {
   @override
   Future<void> save(BlueprintDocument blueprint) async {
     saves++;
+    if (failSave) throw const BlueprintStoreException('写入失败');
     await pendingSave?.future;
     documents[blueprint.project.id] = blueprint;
   }
@@ -91,30 +96,147 @@ Future<void> _open(WidgetTester tester, String name) async {
 }
 
 void main() {
-  testWidgets('a pending draft save excludes a second save and opening another draft',
-      (tester) async {
-    final store = _Drafts()
-      ..documents['other'] = _draft('other', '其他项目')
-      ..pendingSave = Completer<void>();
+  testWidgets('焦点在名称字段时 Ctrl+S 写入当前设计，未改动时直接退出', (tester) async {
+    final store = _Drafts();
     await tester.pumpWidget(
       PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
     );
-    await _rename(tester, '待保存的修改');
-    final id = _current(tester).project.id;
-    await tester.tap(find.byTooltip('保存草稿'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('保存草稿'));
-    await tester.pump();
-    await tester.tap(find.byTooltip('打开草稿'));
+    await _rename(tester, '新项目名称');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
+    expect(store.documents.values.single.project.name, '新项目名称');
+    expect(await tester.binding.handleRequestAppExit(), AppExitResponse.exit);
     expect(store.saves, 1);
-    expect(find.byType(DraftPickerDialog), findsNothing);
+  });
+
+  testWidgets('已应用的双缓存容量退出前写入完整草稿，重新读盘可恢复', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('exit-draft-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final store = JsonFileBlueprintStore(root: root);
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+    );
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    Finder key(String name) => find.byKey(ValueKey(name));
+    await tap(key('runtime-example:localCaches'));
+    await tap(key('use-runtime-example'));
+    final id = tester
+        .widget<ArchitectureBoard>(find.byType(ArchitectureBoard))
+        .snapshot
+        .blueprint
+        .project
+        .id;
+    await tester.runAsync(() => tester.tap(find.text('保存草稿')));
+    Future<void> waitSaved() async {
+      for (var i = 0; i < 100; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pumpAndSettle();
+        if (tester.widget<Text>(key('draft-status')).data!.startsWith('已保存')) {
+          return;
+        }
+      }
+      fail('未完成草稿保存');
+    }
+
+    await waitSaved();
+    Future<Object?> capacity() async {
+      final doc = await tester.runAsync(
+        () => JsonFileBlueprintStore(root: root).load(id),
+      );
+      return ServiceAssemblyPlan.resolve(doc!).localCacheModules
+          .firstWhere((c) => c.spec.id == 'cache-fast')
+          .configuration['runtime.cache.local.maxEntries']!
+          .value;
+    }
+
+    expect(await capacity(), 128);
+    await tester.enterText(key('cache-capacity:cache-fast'), '96');
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(key('draft-status')).data, contains('未应用'));
+    await tap(key('apply-cache-capacity:cache-fast'));
+    expect(tester.widget<Text>(key('draft-status')).data, contains('未保存'));
+    final exiting = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('保存并退出')));
+    await waitSaved();
+    expect(await exiting, AppExitResponse.exit);
+    expect(await capacity(), 96);
+  });
+
+  testWidgets('退出时可取消、放弃，写入失败和保存中的新修改均保留窗口', (tester) async {
+    final store = _Drafts();
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+    );
+    await _rename(tester, '修改名称');
+    Future<AppExitResponse> choose(String action) async {
+      final result = tester.binding.handleRequestAppExit();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+      return result;
+    }
+
+    expect(await choose('取消'), AppExitResponse.cancel);
+    store.failSave = true;
+    expect(await choose('保存并退出'), AppExitResponse.cancel);
+    expect(store.documents, isEmpty);
+    store.failSave = false;
+    store.pendingSave = Completer<void>();
+    final result = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存并退出'));
+    await tester.pumpAndSettle();
+    expect(await tester.binding.handleRequestAppExit(), AppExitResponse.cancel);
+    await _rename(tester, '写入时又改名');
     store.pendingSave!.complete();
     await tester.pumpAndSettle();
-    expect(store.documents[id]?.project.name, '待保存的修改');
-    await _open(tester, '其他项目');
-    expect(_current(tester).project.id, 'other');
+    expect(await result, AppExitResponse.cancel);
+    expect(await choose('放弃更改'), AppExitResponse.exit);
+    expect(store.documents.values.single.project.name, '修改名称');
   });
+
+  testWidgets(
+    'a pending draft save excludes a second save and opening another draft',
+    (tester) async {
+      final store = _Drafts()
+        ..documents['other'] = _draft('other', '其他项目')
+        ..pendingSave = Completer<void>();
+      await tester.pumpWidget(
+        PrototypeBuilderApp(fileActions: BlueprintFileActions(store: store)),
+      );
+      await _rename(tester, '待保存的修改');
+      final id = _current(tester).project.id;
+      await tester.tap(find.byTooltip('保存草稿'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('保存草稿'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('打开草稿'));
+      await tester.pumpAndSettle();
+      expect(store.saves, 1);
+      expect(find.byType(DraftPickerDialog), findsNothing);
+      store.pendingSave!.complete();
+      await tester.pumpAndSettle();
+      expect(store.documents[id]?.project.name, '待保存的修改');
+      await _open(tester, '其他项目');
+      expect(_current(tester).project.id, 'other');
+    },
+  );
 
   testWidgets('opens a legacy draft and updates the same ID after editing', (
     tester,

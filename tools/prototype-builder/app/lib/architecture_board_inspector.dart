@@ -130,6 +130,10 @@ class ArchitectureBoardInspector extends StatelessWidget {
               for (final diagnostic in issues) _issueNotice(theme, diagnostic),
             ],
           );
+    final relation = graph.relationships[link?.id];
+    final broker = relation == null
+        ? null
+        : graph.edges.where((e) => e.id == relation.id).firstOrNull?.kafka;
     return Material(
       color: theme.colorScheme.surface,
       child: Column(
@@ -137,7 +141,19 @@ class ArchitectureBoardInspector extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 12, 9),
-            child: Text('属性', style: theme.textTheme.titleMedium),
+            child: Text(
+              relation == null
+                  ? '属性'
+                  : [
+                      relation.sourceName,
+                      if (broker != null) 'Kafka',
+                      relation.targetName,
+                    ].join(' → '),
+              key: const ValueKey('board-inspector-title'),
+              style: theme.textTheme.titleMedium,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           const Divider(height: 1),
           Expanded(
@@ -1251,6 +1267,12 @@ class ArchitectureBoardInspector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (serviceAssembly().externalClients(component.id) case final clients
+            when clients.isNotEmpty) ...[
+          Text('已绑定 ${clients.length} 个客户端 · 外部服务由你部署，连接与材料待验证'),
+          for (final client in clients) SelectableText(client),
+          const Divider(),
+        ],
         _dependencyDetails(context, component),
         _ownedPorts(context, component.id),
       ],

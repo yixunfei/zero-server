@@ -3173,16 +3173,15 @@ void main() {
     await _tap(tester, _key('board-port:role.service1'));
     await _tap(tester, _key('board-node:role.service2'));
     final importButton = find.byTooltip('导入蓝图 JSON');
-    final confirm = find.text('替换未保存的设计？');
-
+    final confirm = find.text('放弃未保存的关系设置？');
     await _tap(tester, importButton);
     expect(confirm, findsOneWidget);
-    expect(find.textContaining('当前关系有尚未提交'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(TextButton, '取消').last);
+    expect(find.text('应用并继续'), findsOneWidget);
+    await _tap(tester, find.text('继续编辑'));
     expect(find.text('新建调用'), findsOneWidget);
     expect(codec.encode(store.saved!), existing);
     await _tap(tester, importButton);
-    await _tap(tester, find.text('替换当前设计'));
+    await _tap(tester, find.text('放弃修改'));
     expect(confirm, findsNothing);
     expect(_board(tester).snapshot.blueprint.project.id, 'next-project');
     expect(find.text('新建调用'), findsNothing);
@@ -4279,6 +4278,55 @@ void main() {
     expect(_key('review-service-source'), findsOneWidget);
   });
 
+  testWidgets('画板在桌面和窄窗连续缩放，收起属性保留输入和布局', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: _Store())),
+    );
+    await _tap(tester, _key('runtime-example:localCaches'));
+    await _tap(tester, _key('use-runtime-example'));
+    final snapshot = _board(tester).snapshot;
+    final scene = find.byType(ArchitectureBoardScene);
+    final capacity = _key('cache-capacity:cache-fast');
+    await tester.enterText(capacity, '96');
+    await tester.pumpAndSettle();
+    for (final size in const [
+      Size(1440, 900),
+      Size(1146, 720),
+      Size(1145, 720),
+      Size(800, 600),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final rect = tester.getSize(scene);
+      if (size.width == 1440) {
+        expect(
+          rect.width * rect.height / (1440 * 900),
+          greaterThanOrEqualTo(.55),
+        );
+      }
+      expect(rect.height, greaterThan(size.height * .58));
+      expect(tester.takeException(), isNull);
+    }
+    await _tap(tester, _key('board-toggle-inspector'));
+    expect(capacity, findsNothing);
+    expect(tester.getSize(scene).width, greaterThan(700));
+    final viewport = tester.getRect(scene);
+    for (final node
+        in tester.widget<ArchitectureBoardScene>(scene).graph.nodes) {
+      expect(
+        viewport.contains(tester.getCenter(_key('board-node:${node.id}'))),
+        isTrue,
+      );
+    }
+    await _tap(tester, _key('board-toggle-inspector'));
+    expect(tester.widget<TextField>(capacity).controller!.text, '96');
+    expect(_board(tester).snapshot, snapshot);
+  });
+
   testWidgets('双缓存示例预览和侧栏复用容量编辑并保留其他实例', (tester) async {
     tester.view.physicalSize = const Size(1440, 1000);
     tester.view.devicePixelRatio = 1;
@@ -4290,6 +4338,15 @@ void main() {
     );
     await _tap(tester, _key('runtime-example:localCaches'));
     final capacity = _key('cache-capacity:cache-fast');
+    await tester.enterText(capacity, '96');
+    await tester.enterText(_key('example-service-name'), '输入保留');
+    await _tap(tester, _key('runtime-example:custom'));
+    await _tap(tester, _key('runtime-example:localCaches'));
+    expect(tester.widget<TextField>(capacity).controller!.text, '96');
+    expect(
+      tester.widget<TextField>(_key('example-service-name')).controller!.text,
+      '输入保留',
+    );
     final apply = _key('apply-cache-capacity:cache-fast');
     await tester.enterText(capacity, '96');
     await tester.pump();

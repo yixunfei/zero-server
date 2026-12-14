@@ -58,3 +58,62 @@ final class ServiceLocalCache implements CacheService<String, String> {
     }
 }
 ''';
+
+/// 独立进程验证实际借出的两个实例，正常启动不写入任何探针数据。
+const localCacheProbeJava = r'''package group.zn.zero.prototype;
+
+import group.zn.zero.cache.CacheService;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** 对本地模块使用同名键和不同值。容量来自本次工程的有效配置。 */
+public final class LocalCacheProbe {
+    private LocalCacheProbe() { }
+
+    public static void main(final String[] args) throws Exception {
+        var settings = ServiceSettings.load(null);
+        var caches = new LinkedHashMap<String, CacheService<String, String>>();
+        try (var app = ServiceApplication.forLocal(settings, role -> resources -> {
+            var spec = ServiceApplication.SERVICES.stream().filter(s -> s.id().equals(role)).findFirst().orElseThrow();
+            for (var id : spec.cacheModuleIds().stream().sorted().toList()) caches.put(id, resources.localCache(id));
+            return new DefaultServiceBusiness(resources);
+        })) {
+            if (app.activeServices().size() != 1 || caches.size() != 2) throw new IllegalStateException("expected two caches");
+            verify(settings, caches);
+        }
+        for (var cache : caches.values()) {
+            try {
+                cache.get("0");
+            } catch (IllegalStateException closed) {
+                continue;
+            }
+            throw new IllegalStateException("cache still accessible after close");
+        }
+        System.out.println("CACHE_ISOLATION_OK");
+    }
+
+    private static void verify(final ServiceSettings settings, final Map<String, CacheService<String, String>> caches) {
+        int count = caches.keySet().stream().mapToInt(id -> settings.number(id + ".runtime.cache.local.maxEntries"))
+            .max().orElseThrow() + 1;
+        int index = 0;
+        for (var cache : caches.values()) {
+            String value = Integer.toString(index++);
+            for (int k = 0; k < count; k++) cache.put(Integer.toString(k), value).toCompletableFuture().join();
+        }
+        index = 0;
+        for (var entry : caches.entrySet()) {
+            int capacity = settings.number(entry.getKey() + ".runtime.cache.local.maxEntries");
+            int retained = 0;
+            String expected = Integer.toString(index++);
+            for (int k = 0; k < count; k++) {
+                var found = entry.getValue().get(Integer.toString(k)).toCompletableFuture().join();
+                if (found.isEmpty()) continue;
+                if (!expected.equals(found.get())) throw new IllegalStateException("cache isolation failed");
+                retained++;
+            }
+            System.out.println(entry.getKey() + " capacity=" + capacity + " retained=" + retained);
+            if (retained != capacity) throw new IllegalStateException("capacity mismatch or TTL elapsed");
+        }
+    }
+}
+''';

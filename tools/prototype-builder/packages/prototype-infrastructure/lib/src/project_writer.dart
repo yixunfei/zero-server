@@ -169,10 +169,14 @@ class SafeProjectWriter implements ProjectWriterPort {
   /// 复用上次输出时，仅更新已有归属清单的项目。
   final bool requireExistingProject;
 
+  /// 只读预览与写入共享归属、路径和摘要检查。预览不创建目录或事务锁。
+  final bool previewOnly;
+
   SafeProjectWriter({
     this.fileSystem = const IoProjectWriterFileSystem(),
     Random? random,
     this.requireExistingProject = false,
+    this.previewOnly = false,
   }) : random = random ?? Random.secure();
 
   @override
@@ -186,6 +190,19 @@ class SafeProjectWriter implements ProjectWriterPort {
     }
     final files = _normalizeFiles(project.files);
     final absoluteRoot = path.normalize(path.absolute(outputDirectory));
+    if (previewOnly) {
+      final type = await fileSystem.type(absoluteRoot);
+      if (type == ProjectEntryType.missing) {
+        if (requireExistingProject) _rejectMissingProject();
+        return ProjectWriteReport(outputDirectory:absoluteRoot,
+          created:files.map((file)=>file.path).toList(),ownershipChanged:true);
+      }
+      if (type != ProjectEntryType.directory) {
+        throw const ProjectGenerationException('输出路径不是普通目录。');
+      }
+      final root = await fileSystem.canonicalPath(absoluteRoot);
+      return _withRootLock(root, () => _inspectOrWrite(root, project, files));
+    }
     await _ensureOutputRoot(absoluteRoot);
     final root = await fileSystem.canonicalPath(absoluteRoot);
     return _withRootLock(root, () => _writeExclusive(root, project, files));
@@ -233,7 +250,7 @@ class SafeProjectWriter implements ProjectWriterPort {
       if (await lock.length() != 0) {
         throw const ProjectGenerationException('生成事务锁必须是空文件。');
       }
-      return await _writeLocked(root, project, files);
+      return await _inspectOrWrite(root, project, files);
     } finally {
       // 关闭句柄即释放锁。保留空文件，后续写入器始终锁定同一文件。
       await lock.close();
@@ -284,7 +301,7 @@ class SafeProjectWriter implements ProjectWriterPort {
     throw ProjectGenerationException(kind.summary, failureKind: kind);
   }
 
-  Future<ProjectWriteReport> _writeLocked(
+  Future<ProjectWriteReport> _inspectOrWrite(
     String root,
     GeneratedProject project,
     List<GeneratedProjectFile> files,
@@ -323,6 +340,7 @@ class SafeProjectWriter implements ProjectWriterPort {
       unchanged: unchanged.toList()..sort(),
       ownershipChanged: ownershipChanged,
     );
+    if (previewOnly) return report;
     if (report.noChanges) {
       await _verifyUnchangedManifest(root, manifestSha256!);
       return report;

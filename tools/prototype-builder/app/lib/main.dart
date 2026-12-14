@@ -1,11 +1,11 @@
 import 'service_configuration_editor.dart';
 import 'service_container_editor.dart';
 import 'service_source_review_dialog.dart';
-import 'dart:convert';
 import 'dart:io' show FileSystemException;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
@@ -20,6 +20,7 @@ import 'blueprint_file_actions.dart';
 import 'catalog_step.dart';
 import 'composition_review_step.dart';
 import 'draft_picker.dart';
+import 'draft_session.dart';
 import 'generation_outcome.dart';
 import 'overview_panel.dart';
 import 'project_requirements_step.dart';
@@ -176,6 +177,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   Map<String, dynamic> _editorView = const {};
   final _boardHistory = BoardHistory();
   var _boardKey = GlobalKey<ArchitectureBoardState>();
+  bool _expandedNavigation = false;
   bool _boardVisible = false;
   bool _boardOpened = false;
   bool _boardPreferred = false;
@@ -212,8 +214,12 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   String? _reviewedSourceDirectory;
   bool _handlingBlueprintFile = false;
   bool _hasRecoverableDrafts = false;
-  bool get _fileActionActive => _generating || _handlingBlueprintFile;
-  late String _savedBlueprintSignature;
+  bool get _fileActionActive =>
+      _generating || _handlingBlueprintFile || _draft.saving;
+  final _draft = DraftSession();
+  String get _fileSignature =>
+      _draft.current(_blueprint, _editorView, () => _fileBlueprint);
+  bool get _dirty => _draft.dirty(_fileSignature);
   String? _freshDraftId;
   bool _quickStartVisible = true;
   QuickStartRequest _quickStartDraft = const QuickStartRequest(
@@ -240,7 +246,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           composer: _composer,
         );
     _blueprint = _newDraft('新的游戏原型');
-    _savedBlueprintSignature = _blueprintSignature(_blueprint);
+    _draft.open(_blueprint, '新设计');
     _nameController = TextEditingController(text: _blueprint.project.name);
     _descriptionController = TextEditingController();
     _lifecycle = AppLifecycleListener(onExitRequested: _requestExit);
@@ -317,23 +323,31 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   }
 
   Future<AppExitResponse> _requestExit() async {
-    final board = _boardKey.currentState;
-    final before = _blueprint;
-    if (board != null && !await board.confirmLeave()) {
+    if (_fileActionActive ||
+        _draft.leaving ||
+        ModalRoute.of(context)?.isCurrent == false) {
       return AppExitResponse.cancel;
     }
-    if (!identical(before, _blueprint)) {
-      try {
-        final applied = _fileBlueprint;
-        await widget.fileActions.saveDraft(applied);
-        _savedBlueprintSignature = _blueprintSignature(applied);
-      } on Object catch (failure) {
-        _notify('关闭前保存草稿失败：${_errorText(failure)}');
+    _draft.leaving = true;
+    try {
+      if (!await _confirmBlueprintReplacement(exit: true) || !mounted) {
         return AppExitResponse.cancel;
       }
+      final leaving = _fileSignature;
+      await widget.flushAppearance?.call();
+      if (!mounted ||
+          _fileActionActive ||
+          leaving != _fileSignature ||
+          _hasUncommittedBoardChanges) {
+        return AppExitResponse.cancel;
+      }
+      return AppExitResponse.exit;
+    } on Object catch (failure) {
+      if (mounted) _notify('退出前保存失败：${_errorText(failure)}');
+      return AppExitResponse.cancel;
+    } finally {
+      _draft.leaving = false;
     }
-    await widget.flushAppearance?.call();
-    return AppExitResponse.exit;
   }
 
   CompositionEvaluation get _evaluation {
@@ -384,14 +398,15 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   Future<bool> _confirmStagedBoardChange() async =>
       await _boardKey.currentState?.confirmLeave() ?? true;
 
-  bool get _sourceReviewRequired {
-    if (!ServiceAssemblyPlan.applies(_blueprint) ||
-        (!_boardOpened && _reviewedDesignSignature == null)) {
-      return false;
-    }
-    final reviewed = _reviewedDesignSignature;
-    return reviewed == null || reviewed != _blueprintSignature(_blueprint);
-  }
+  String get _designSignature => _draft.designSignature(_blueprint);
+  ServiceSourceState get _sourceState => _readiness.sourceState(
+    _blueprint,
+    matchesReview: _reviewedDesignSignature == null
+        ? null
+        : _reviewedDesignSignature == _designSignature,
+  );
+
+  bool get _sourceReviewRequired => _sourceState.requiresReview;
 
   bool _canWriteBlueprint() {
     final board = _boardKey.currentState;
@@ -412,8 +427,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     setState(() {
       // 只选择本次新建、尚未保存或建模的画板格式。已打开的草稿走自身版本。
       if (_isFreshBlankDraft) {
-        final clean =
-            _blueprintSignature(_fileBlueprint) == _savedBlueprintSignature;
+        final clean = !_dirty;
         if (_boardHistory.canUndo) {
           final upgraded = _boardHistory.rebase(
             _boardSnapshot,
@@ -424,9 +438,11 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           );
           _blueprint = upgraded.blueprint;
         } else {
-          _blueprint = _withBoardSchema(_generationDefaults.install(_blueprint));
+          _blueprint = _withBoardSchema(
+            _generationDefaults.install(_blueprint),
+          );
         }
-        if (clean) _savedBlueprintSignature = _blueprintSignature(_blueprint);
+        if (clean) _draft.open(_blueprint, '新设计');
       }
       _freshDraftId = null;
       _boardHistory.synchronize(_boardSnapshot);
@@ -885,11 +901,12 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
       _blueprint.extensions.keys.any((key) => key != GenerationDefaultScheme.extensionKey);
 
   Future<void> _applyQuickStart(QuickStartRequest request) async {
-    if (_generating) {
+    if (_fileActionActive) {
       _notify('生成任务进行中，完成后再修改草案。');
       return;
     }
     _quickStartDraft = request;
+    if (!await _confirmStagedBoardChange() || !mounted) return;
     if (_hasDraftStructure) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -901,9 +918,14 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text('取消'),
             ),
+            if (_dirty)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('保存后替换'),
+              ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
               child: const Text('替换并生成'),
@@ -911,9 +933,10 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           ],
         ),
       );
-      if (confirmed != true || !mounted) return;
+      if (confirmed == null || !mounted) return;
+      if (!confirmed && !await _persistDraft()) return;
+      if (!mounted) return;
     }
-    if (!await _confirmStagedBoardChange() || !mounted) return;
     final merged = request.copyWith(
       projectName: _nameController.text.trim().isEmpty
           ? null
@@ -966,7 +989,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     if (_hasDraftStructure) {
       if (!await _confirmBlueprintReplacement() || !mounted) return;
       final draft = _newDraft('新的游戏原型');
-      _installBlueprint(draft);
+      _installBlueprint(draft, origin: '新设计');
       _freshDraftId = draft.project.id;
     }
     _openBoard();
@@ -1001,15 +1024,13 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
         if (confirmed != true) return;
       }
       if (!mounted) return;
-      if (!await _confirmStagedBoardChange() || !mounted) return;
-      final source = _blueprint;
-      if (existing && !replace &&
-          _blueprintSignature(_fileBlueprint) != _savedBlueprintSignature) {
-        final snapshot = _fileBlueprint;
-        await widget.fileActions.saveDraft(snapshot);
-        _savedBlueprintSignature = _blueprintSignature(snapshot);
-        _refreshDraftAvailability();
+      if (existing && replace) {
+        if (!await _confirmBlueprintReplacement() || !mounted) return;
+      } else if (!await _confirmStagedBoardChange() || !mounted) {
+        return;
       }
+      final source = _blueprint;
+      if (existing && !replace && _dirty && !await _persistDraft()) return;
       if (!mounted || !identical(source, _blueprint)) return;
       final project = source.project;
       final firstRole = prepared.architecture.roles.first.id;
@@ -1102,7 +1123,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   }
 
   Future<void> _restartQuickStart() async {
-    if (_generating) {
+    if (_fileActionActive) {
       _notify('生成任务进行中，完成后再修改草案。');
       return;
     }
@@ -1126,20 +1147,17 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    setState(() {
-      _clearRequirementNavigation();
-      _lastProjectDirectories = null;
-      _blueprint = _newDraft(_blueprint.project.name);
-      _editorView = const {};
-      _boardVisible = false;
-      _selectedServiceId = null;
-      _savedBlueprintSignature = _blueprintSignature(_blueprint);
-      _nameController.text = _blueprint.project.name;
-      _descriptionController.clear();
-      _step = 0;
-      _quickStartVisible = true;
-    });
+    if (confirmed != true ||
+        !mounted ||
+        !await _confirmBlueprintReplacement() ||
+        !mounted) {
+      return;
+    }
+    final next = _newDraft(_blueprint.project.name);
+    _boardVisible = false;
+    _installBlueprint(next, origin: '新设计');
+    _freshDraftId = next.project.id;
+    _quickStartVisible = true;
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
@@ -1391,7 +1409,15 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     });
     try {
       final repository = await widget.fileActions.chooseRepositoryDirectory();
-      if (!mounted || repository == null || repository.trim().isEmpty) return;
+      if (!mounted) return;
+      if (repository == null || repository.trim().isEmpty) {
+        _recordGenerationAttempt(
+          blueprint: original,
+          planOnly: false,
+          phase: GenerationAttemptPhase.sourceSelection,
+        );
+        return;
+      }
       final review = await _generator.reviewServiceSource(
         repositoryRoot: repository,
         blueprint: original,
@@ -1404,7 +1430,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
       final next = review.apply(_blueprint);
       setState(() {
         _blueprint = next;
-        _reviewedDesignSignature = _blueprintSignature(next);
+        _reviewedDesignSignature = _draft.signature(next);
         _reviewedSourceDirectory = repository;
       });
       _notify('已更新当前设计的来源与绑定；尚未生成或运行工程。');
@@ -1482,6 +1508,23 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
       }
       phase = GenerationAttemptPhase.generation;
       final generator = previous == null ? _generator : _regenerator;
+      if (ServiceAssemblyPlan.applies(blueprint)) {
+        final preview = await generator.preview(
+          repositoryRoot: repository,
+          blueprint: blueprint,
+          catalog: _catalog,
+          outputDirectory: outputDirectory,
+        );
+        if (!mounted ||
+            !await confirmProjectWrite(context, preview) ||
+            !mounted) {
+          return;
+        }
+        if (!identical(blueprint, _blueprint)) {
+          _notify('设计已变化，请重新预览。');
+          return;
+        }
+      }
       final report = await generator.generate(
         repositoryRoot: repository,
         blueprint: blueprint,
@@ -1511,6 +1554,14 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           : '已生成$profile方案';
       _notify('$status。${outcome.counts}');
     } on Object catch (error) {
+      if (error is ProjectGenerationException &&
+          (error.failureKind ==
+                  ProjectGenerationFailureKind.repositorySourceChanged ||
+              error.failureKind ==
+                  ProjectGenerationFailureKind.repositoryBindingsChanged)) {
+        _reviewedDesignSignature = '';
+        _reviewedSourceDirectory = null;
+      }
       _recordGenerationAttempt(
         blueprint: blueprint,
         planOnly: false,
@@ -1657,17 +1708,34 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     if (_fileActionActive || !_canWriteBlueprint()) return;
     _handlingBlueprintFile = true;
     try {
-      final snapshot = _fileBlueprint;
-      await widget.fileActions.saveDraft(snapshot);
-      if (!mounted || _blueprint.project.id != snapshot.project.id) return;
-      _freshDraftId = null;
-      _savedBlueprintSignature = _blueprintSignature(snapshot);
-      _refreshDraftAvailability();
-      if (mounted) _notify('草稿已保存到用户配置目录。');
-    } on Object catch (error) {
-      if (mounted) _notify('保存失败：${_errorText(error)}');
+      if (await _persistDraft() && mounted) _notify('草稿已保存到用户配置目录。');
     } finally {
       _handlingBlueprintFile = false;
+    }
+  }
+
+  Future<bool> _persistDraft() async {
+    if (_draft.saving) return false;
+    final snapshot = _fileBlueprint;
+    setState(() => _draft.saving = true);
+    try {
+      await widget.fileActions.saveDraft(snapshot);
+      if (!mounted || _blueprint.project.id != snapshot.project.id) {
+        return false;
+      }
+      _freshDraftId = null;
+      _draft.saved(snapshot);
+      _refreshDraftAvailability();
+      if (_dirty || _hasUncommittedBoardChanges) {
+        _notify('已保存先前的版本。当前设计有新的修改，请再次保存。');
+        return false;
+      }
+      return true;
+    } on Object catch (error) {
+      if (mounted) _notify('保存失败：${_errorText(error)}');
+      return false;
+    } finally {
+      if (mounted) setState(() => _draft.saving = false);
     }
   }
 
@@ -1693,7 +1761,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
       final imported = await widget.fileActions.importBlueprint();
       if (imported == null || !mounted) return;
       if (!await _confirmBlueprintReplacement() || !mounted) return;
-      _installBlueprint(imported);
+      _installBlueprint(imported, origin: '已导入');
       if (openInBoard) _openBoard();
       _notify('已导入蓝图；组合诊断和生成条件已重新计算。');
     } on Object catch (error) {
@@ -1737,7 +1805,12 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
         return;
       }
       if (!await _confirmBlueprintReplacement() || !mounted) return;
-      _installBlueprint(saved);
+      // 同一草稿可能刚经切换确认写入，重新读取以免用旧快照覆盖本次保存。
+      final latest = id == _blueprint.project.id
+          ? await widget.fileActions.loadDraft(id)
+          : saved;
+      if (!mounted || latest == null) return;
+      _installBlueprint(latest);
       if (openInBoard) _openBoard();
       _notify('已打开草稿“${saved.project.name}”；可以继续编辑、生成和保存。');
     } on Object catch (error) {
@@ -1747,43 +1820,27 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     }
   }
 
-  String _blueprintSignature(BlueprintDocument blueprint) =>
-      jsonEncode(const BlueprintCodec().normalize(blueprint));
-
-  Future<bool> _confirmBlueprintReplacement() async {
-    if (!mounted) return false;
-    final editingBoard = _hasUncommittedBoardChanges;
-    if (!editingBoard &&
-        _blueprintSignature(_fileBlueprint) == _savedBlueprintSignature) {
-      return true;
+  Future<bool> _confirmBlueprintReplacement({bool exit = false}) async {
+    if (!mounted || !await _confirmStagedBoardChange() || !mounted) {
+      return false;
     }
-    final replace = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('替换未保存的设计？'),
-        content: Text(
-          editingBoard
-              ? _boardKey.currentState?.hasUncommittedRelationship == true
-                    ? '当前关系有尚未提交的设置。需要保留时，请取消并先保存关系，再保存草稿或导出蓝图。'
-                    : '当前属性有尚未提交的设置。需要保留时，请取消并先应用，再保存草稿或导出蓝图。'
-              : '当前设计有尚未保存的修改。需要保留时，请取消并先保存草稿或导出蓝图。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('替换当前设计'),
-          ),
-        ],
-      ),
-    );
-    return replace == true && mounted;
+    if (_hasUncommittedBoardChanges) {
+      // 新关系放弃后需等编辑器卸载，避免把旧控件的暂存标志带到新设计。
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _hasUncommittedBoardChanges) return false;
+    }
+    if (!_dirty) return true;
+    final choice = await askToLeave(context, exit: exit);
+    if (!mounted || choice == null) return false;
+    if (choice == LeaveChoice.discard) return true;
+    return _persistDraft();
   }
 
-  void _installBlueprint(BlueprintDocument blueprint, {bool markSaved = true}) {
+  void _installBlueprint(
+    BlueprintDocument blueprint, {
+    bool markSaved = true,
+    String origin = '已保存',
+  }) {
     setState(() {
       _freshDraftId = null;
       _clearRequirementNavigation();
@@ -1800,7 +1857,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
       _reviewReturnOffset = null;
       _selectedServiceId = null;
       _boardHistory.synchronize(_boardSnapshot);
-      if (markSaved) _savedBlueprintSignature = _blueprintSignature(blueprint);
+      _draft.open(blueprint, origin, clean: markSaved);
       _nameController.text = blueprint.project.name;
       _descriptionController.text = blueprint.requirements.rawDescription;
       _quickStartVisible = false;
@@ -1893,11 +1950,19 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     final width = MediaQuery.sizeOf(context).width;
     final step = workflowSteps[_step];
     final awaitingSource = readiness.ready && _sourceReviewRequired;
-    return Scaffold(
+    final starting = !_boardVisible && _step == 0 && _isFreshBlankDraft;
+    final workbench = Scaffold(
       body: SafeArea(
         child: Row(
           children: [
             WorkbenchSidebar(
+              starting: starting,
+              collapsed: _boardVisible && !_expandedNavigation,
+              onToggle: _boardVisible
+                  ? () => setState(
+                      () => _expandedNavigation = !_expandedNavigation,
+                    )
+                  : null,
               currentStep: _step,
               blueprint: _blueprint,
               catalog: _catalog,
@@ -1915,6 +1980,8 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
               child: Column(
                 children: [
                   WorkbenchHeader(
+                    starting: starting,
+                    draftStatus: _draft.status(_fileSignature),
                     step: step,
                     stepIndex: _step,
                     blueprint: _blueprint,
@@ -2040,11 +2107,12 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
                                           ),
                                         ),
                                       ),
-                                      if (width >= 1280)
+                                      if (width >= 1280 && !starting)
                                         OverviewPanel(
                                           blueprint: _blueprint,
                                           plan: plan,
                                           readiness: readiness,
+                                          awaitingSource: awaitingSource,
                                           onOpenStep: _openStep,
                                           onOpenArchitectureOverview:
                                               _openArchitectureOverview,
@@ -2068,6 +2136,20 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
             ),
           ],
         ),
+      ),
+    );
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true):
+            _saveDraft,
+      },
+      child: NotificationListener<DraftEditNotification>(
+        onNotification: (_) {
+          final staged = _hasUncommittedBoardChanges;
+          if (staged != _draft.staged) setState(() => _draft.staged = staged);
+          return true;
+        },
+        child: workbench,
       ),
     );
   }
@@ -2208,6 +2290,12 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           onRuntimeStarter: _applyRuntimeStarter,
           hasExistingDesign: _hasDraftStructure,
           onStartBlank: _startBlank,
+          onDescribe: () {
+            _openBoard();
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _boardKey.currentState?.describeArchitecture();
+            });
+          },
           onOpenBlueprint: () => _importBlueprint(openInBoard: true),
           onContinueDraft: _hasRecoverableDrafts
               ? () => _openDraft(openInBoard: true)
@@ -2233,6 +2321,9 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           plan: plan,
           blueprint: _blueprint,
           readiness: readiness,
+          guide: readiness.ready && ServiceAssemblyPlan.applies(_blueprint)
+              ? ServiceLaunchGuide(_serviceAssembly())
+              : null,
           onGenerate: _generateProject,
           repeatGeneration: previous == null
               ? null
@@ -2244,8 +2335,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           onReviewSource: _reviewServiceSource,
           onConfigureDeployment: ServiceAssemblyPlan.applies(_blueprint) ? _openContainerDeployment : null,
           sourceReviewRequired: _sourceReviewRequired,
-          sourceReviewOutdated:
-              _sourceReviewRequired && _reviewedDesignSignature != null,
+          sourceReviewOutdated: _sourceState == ServiceSourceState.outdated,
           sourceReviewed:
               _reviewedSourceDirectory != null && !_sourceReviewRequired,
           onOpenStep: _openStep,

@@ -10,27 +10,35 @@ import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 Future<void> main(List<String> args) async {
   if (args.length == 1 && args.single == '--help') {
     stdout.writeln('dart run tool/generate_service_project.dart '
-        '<repository-root> <output-directory> <reviewed-blueprint.json>');
+        '<repository-root> <output-directory> <blueprint.json> [--preview]');
     return;
   }
   try {
-    if (args.length != 3) throw const FormatException('three paths required');
+    final preview = args.length == 4 && args.last == '--preview';
+    if (!preview && args.length != 3) throw const FormatException('three paths required');
     final contents = await const BlueprintFileReader().read(args[2]);
     final blueprint = const BlueprintCodec().decode(contents);
-    final report = await RepositoryGenerationService().generate(
+    final service = RepositoryGenerationService();
+    final action = preview ? service.preview : service.generate;
+    final report = await action(
         repositoryRoot: args[0],
         outputDirectory: args[1],
         blueprint: blueprint,
         catalog: builtInCatalog());
     stdout.writeln(jsonEncode({
-      'status': 'generated',
+      'status': preview ? 'preview' : 'generated',
+      if (preview) ...{
+        'created':report.created, 'updated':report.updated, 'removed':report.removed,
+      },
+      'sourceBinding': ServiceSourceState.hasSnapshot(blueprint)
+          ? 'matchedSnapshot' : 'automaticFirstBinding',
       'outputDirectory': report.outputDirectory,
       'createdCount': report.created.length,
       'updatedCount': report.updated.length,
       'removedCount': report.removed.length,
       'unchangedCount': report.unchanged.length,
       'ownershipChanged': report.ownershipChanged,
-      'fileDetails': 'reports/file-ownership.json',
+      if (!preview) 'fileDetails': 'reports/file-ownership.json',
       'runtimeVerifiedByThisCommand': false,
       'productionReady': false,
     }));

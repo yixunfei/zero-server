@@ -176,6 +176,10 @@ class _LocalCacheBatchDialogState extends State<_LocalCacheBatchDialog> {
     if (_current case final current?)
       for (final field in LocalCacheModule.fields.values) ...[
         const SizedBox(height: 12),
+        if (current.currentValuesDiffer(field.path))
+          for (final module in widget.modules)
+            if (current.instances[module.id] case final item?)
+              Text('${module.name} · ${_describe(item.before[field.path])}'),
         DropdownButtonFormField<_FieldAction>(
           key: ValueKey('cache-batch-action:${field.path}'),
           initialValue: _actions[field.path] ?? _FieldAction.keep,

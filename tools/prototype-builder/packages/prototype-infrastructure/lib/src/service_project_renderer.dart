@@ -11,6 +11,7 @@ import 'network_project_pom.dart';
 import 'repository_source_snapshot.dart';
 import 'runtime_design_files.dart';
 import 'service_runtime_java.dart';
+import 'service_test_preflight.dart';
 import 'service_runtime_state_java.dart' show serviceStateResourceId;
 import 'service_scope_migration_java.dart';
 import 'service_runtime_discovery_java.dart';
@@ -65,7 +66,10 @@ class ServiceProjectRenderer implements ProjectRendererPort {
             contents: contents,
             sourceRef: source,
             requirementRefs: refs);
+    final guide = ServiceLaunchGuide(assembly);
     final files = <GeneratedProjectFile>[
+      if (guide.testKeys.isNotEmpty)
+        file('tools/CheckTestSettings.java', serviceTestPreflight(guide)),
       file('pom.xml', withGeneratedQualityProfile(serviceProjectPom(snapshot))),
       if (assembly.localPeriodicTaskModules.any((task) => task.quartz))
         file('src/main/resources/simplelogger.properties',
@@ -960,11 +964,11 @@ class ServiceProjectRenderer implements ProjectRendererPort {
       '''# 按职责装配的独立 Java 工程
 
 Java 21 / Maven；productionReady=false。全部 vendor 源码和构建配置随工程交付，不依赖父 checkout。
-构建及验证：`mvn -B -Pquality clean verify dependency:copy-dependencies`。
+${ServiceLaunchGuide(assembly).summary}
 ${_processReadme(assembly)}
 POSIX 使用冒号分隔 classpath。外部启动覆盖使用 UTF-8 Java properties，允许文件开头带 BOM。工程外材料路径可直接包含中文和空格，Windows 路径在值中可使用正斜杠。只允许已生成的配置键。${_materialReadme(assembly)}${assembly.network ? '\n\n进程启动前比较本次选中的固定监听。若有效地址和端口重叠，报出双方的端口键及可覆盖的地址键。并行直连按接收服务和协议共用监听。入口端口 0 由系统分配。实际监听启动失败时查看日志中的服务、传输、有效地址和覆盖键，原因链保留系统错误。' : ''}
 
-${assembly.network ? '每个 TCP/WebSocket 入口按设计固定为回环明文或 TLS 加密，不能通过覆盖配置改变安全模式。TLS入口须提供 <服务ID>.<tcp或websocket>.tls.keyStoreFile 与 .tls.passwordFile 的外部文件路径；PKCS12最大1MiB，密码文件最大1024字节、严格UTF-8单行且至少12字符，允许末尾LF/CRLF。使用JDK TLS1.3/1.2，客户端必须验证证书信任与目标名称，WebSocket使用wss。所有选中服务的材料在业务工厂和线程/监听前预检；未选进程或明文入口不读取TLS材料，不自动降级。材料到期须重新装配，当前不自动轮换。必须先在覆盖文件中填写本次选定进程中每个在线服务的 <服务ID>.credentialsFile。外部文件每行是可信主体、TAB、强随机 token 的 SHA-256（64位小写十六进制）；无默认身份或口令。token 至少使用32字节密码学随机值的base64url编码，原token仅交给对应客户端，材料保存到工程外受保护位置，不提交或打包。未配置或无效材料在监听和线程取得前拒绝。启动输出 SERVICE_READY 及实际端口，回车或EOF关闭。' : (assembly.postgresqlRepositoryModules.isNotEmpty || assembly.mongoRepositoryModules.isNotEmpty || assembly.clickHouseViews.isNotEmpty) ? '本地服务按设计连接选中的外部资源，执行后输出 LOCAL_COMPLETE 并释放客户端。' : assembly.localActorModules.isNotEmpty ? '本地职责装配所选 Actor 执行域，完成后输出 LOCAL_COMPLETE。' : assembly.localPeriodicTaskModules.isNotEmpty ? '本地职责仅启动已绑定的周期维护任务，执行后输出 LOCAL_COMPLETE。' : assembly.redisCacheModules.isEmpty ? (assembly.calls.any((call) => call.targetModuleRef != null) ? '本地模块请求使用受管调用执行域，完成后输出 LOCAL_COMPLETE。不创建监听或认证资源。' : '只有本地模块；在主线程执行同一业务Service的演示后输出 LOCAL_COMPLETE，不创建监听、登录服务、线程池或后台任务。') : '本地服务通过覆盖文件连接所选 Redis，执行后输出 LOCAL_COMPLETE 并关闭缓存客户端。'}
+${assembly.network ? '每个 TCP/WebSocket 入口按设计固定为回环明文或 TLS 加密，不能通过覆盖配置改变安全模式。TLS入口须提供 <服务ID>.<tcp或websocket>.tls.keyStoreFile 与 .tls.passwordFile 的外部文件路径；PKCS12最大1MiB，密码文件最大1024字节、严格UTF-8单行且至少12字符，允许末尾LF/CRLF。使用JDK TLS1.3/1.2，客户端必须验证证书信任与目标名称，WebSocket使用wss。所有选中服务的材料在业务工厂和线程/监听前预检；未选进程或明文入口不读取TLS材料，不自动降级。材料到期须重新装配，当前不自动轮换。必须先在覆盖文件中填写本次选定进程中每个在线服务的 <服务ID>.credentialsFile。外部文件每行是可信主体、TAB、强随机 token 的 SHA-256（64位小写十六进制）；无默认身份或口令。token 至少使用32字节密码学随机值的base64url编码，原token仅交给对应客户端，材料保存到工程外受保护位置，不提交或打包。未配置或无效材料在监听和线程取得前拒绝。启动输出 SERVICE_READY 及实际端口，回车或EOF关闭。' : (assembly.postgresqlRepositoryModules.isNotEmpty || assembly.mongoRepositoryModules.isNotEmpty || assembly.clickHouseViews.isNotEmpty) ? '本地服务按设计连接选中的外部资源，执行后输出 LOCAL_COMPLETE 并释放客户端。' : assembly.localActorModules.isNotEmpty ? '本地职责装配所选 Actor 执行域，完成后输出 LOCAL_COMPLETE。' : assembly.localPeriodicTaskModules.isNotEmpty ? '本地职责仅启动已绑定的周期维护任务，执行后输出 LOCAL_COMPLETE。' : assembly.redisCacheModules.isEmpty ? (assembly.calls.any((call) => call.targetModuleRef != null) ? '本地模块请求使用受管调用执行域，完成后输出 LOCAL_COMPLETE。不创建监听或认证资源。' : '本地模块装配完成后输出 LOCAL_COMPLETE，随后关闭。不创建网络监听。') : '本地服务通过覆盖文件连接所选 Redis，执行后输出 LOCAL_COMPLETE 并关闭缓存客户端。'}
 
 服务与状态归属、最终配置值、单位、覆盖链和资源清单见 reports/service-assembly.json。
 ${_stateReadme(assembly)}
@@ -1589,19 +1593,19 @@ Map<String, String> _grpcDefinitions(ServiceAssemblyPlan plan) {
 }
 
 String _processReadme(ServiceAssemblyPlan plan) {
-  const main =
-      'java -cp "target/classes;target/dependency/*" group.zn.zero.prototype.ServiceApplication';
+  const main = ServiceLaunchGuide.main;
+  final guide = ServiceLaunchGuide(plan);
   if (!plan.network) {
-    return '本地运行使用 `$main --local`。如需配置覆盖，在命令末尾附加 properties 文件。';
+    return '本地运行使用 `${guide.commands.first}`。';
   }
   final lines = <String>[
-    if (plan.processes.length <= 1) '默认运行：`$main [外部配置路径]`；方括号表示可选参数，不要原样输入。',
+    if (plan.processes.length <= 1) '默认运行：`$main${guide.overrideArgument}`。',
     if (plan.processes.isNotEmpty) ...[
       '每个进程可单独运行以下命令，替换外部配置路径；多个进程必须显式选择，省略选择会在取得资源前拒绝：',
       if (plan.processNodes.isNotEmpty)
         '按标注的部署节点启动对应进程。节点标识用于划分监听范围，实际监听地址与调用目标读取各接口配置。',
       for (final process in plan.processes.values)
-        '- ${process.name}${plan.processNodes[process.id] == null ? '' : '（部署节点 `${plan.processNodes[process.id]}`）'}：`$main --process ${process.id} <外部配置路径>`。负责：${plan.services.where((s) => plan.processFor(s.id) == process.id).map((s) => s.name).join('、')}。',
+        '- ${process.name}${plan.processNodes[process.id] == null ? '' : '（部署节点 `${plan.processNodes[process.id]}`）'}：`$main --process ${process.id}${guide.overrideArgument}`。负责：${plan.services.where((s) => plan.processFor(s.id) == process.id).map((s) => s.name).join('、')}。',
       '每个进程只读取自己服务的身份材料、调用自己的规则/业务工厂、启动自己的监听和资源。配置键仍全量校验；未选进程的身份文件不会打开。进程内存不共享，不提供隐式跨进程调用、负载均衡或故障接管。',
       '用户自有入口使用 `ServiceApplication.forProcess(processId, settings, serviceId -> resources -> new MyBusiness(resources))`；可追加规则工厂参数。`activeServices()` 为当前实例的职责；静态 `SERVICES` 和 `ServiceProcesses.ASSIGNMENTS` 是完整设计的只读清单。',
     ],

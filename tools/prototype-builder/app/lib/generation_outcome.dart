@@ -14,6 +14,7 @@ class GenerationOutcome {
   final String _designSignature;
   final String? repositoryDirectory;
   final String outputDirectory;
+  final ServiceLaunchGuide? guide;
   final bool planOnly;
   final DateTime completedAt;
   final List<String> created;
@@ -29,7 +30,10 @@ class GenerationOutcome {
     required this.repositoryDirectory,
     required this.planOnly,
     required this.completedAt,
-  }) : projectId = blueprint.project.id,
+  }) : guide = !planOnly && ServiceAssemblyPlan.applies(blueprint)
+           ? ServiceLaunchGuide(ServiceAssemblyPlan.resolve(blueprint))
+           : null,
+       projectId = blueprint.project.id,
        projectName = blueprint.project.name,
        _designSignature = _signature(blueprint),
        outputDirectory = report.outputDirectory,
@@ -357,6 +361,12 @@ class GenerationOutcomeDialog extends StatelessWidget {
                   success.reportPath('.prototype-builder/ownership.json'),
                 ),
                 _field('使用说明', success.reportPath('README.md')),
+                if (success.guide case final launch?) ...[
+                  const Text('未构建 · 未启动 · 未执行探针'),
+                  SelectableText(launch.summary),
+                  for (final command in launch.commands)
+                    _field('运行命令', command),
+                ],
                 const Text(
                   '用户扩展文件按原保护规则保留，本次不列保留文件计数。'
                   '结果仅保存在本次会话；关闭工具后可按上述路径复核输出。'
@@ -422,4 +432,57 @@ class GenerationOutcomeDialog extends StatelessWidget {
       style: const TextStyle(fontSize: 12),
     ),
   );
+}
+
+/// 单次只读比较，用户确认后再走正式生成和事务校验。
+Future<bool> confirmProjectWrite(
+  BuildContext context,
+  ProjectWriteReport report,
+) async {
+  final rows = [
+    for (final path in report.created) '新增  $path',
+    for (final path in report.updated) '更新  $path',
+    for (final path in report.removed) '移除  $path',
+  ];
+  return await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('确认工程文件变更'),
+          content: SizedBox(
+            width: 600,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(report.outputDirectory),
+                Text(
+                  '新增 ${report.created.length} · 更新 ${report.updated.length} · 移除 ${report.removed.length} · 保留 ${report.unchanged.length}',
+                ),
+                if (report.ownershipChanged) const Text('将同步更新文件归属清单。'),
+                if (rows.isNotEmpty)
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: rows.length,
+                      itemBuilder: (_, index) => Text(rows[index]),
+                    ),
+                  ),
+                const Text('当前仅为预览。写入时会重新核对来源和受管文件。'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm-project-write'),
+              onPressed: () => Navigator.pop(dialog, true),
+              child: Text(report.noChanges ? '重新核对' : '确认写入'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 }

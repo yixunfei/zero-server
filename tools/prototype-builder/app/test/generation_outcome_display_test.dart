@@ -77,6 +77,42 @@ class _Files implements JsonFileAccessPort {
 }
 
 class _Generator extends RepositoryGenerationService {
+  @override
+  Future<RepositorySourceReview> reviewServiceSource({
+    required String repositoryRoot,
+    required BlueprintDocument blueprint,
+    required CatalogSnapshot catalog,
+  }) async {
+    final input = const ServiceSourceReviewPreparation().unbound(blueprint);
+    final candidate = const RepositoryImplementationBinding().bind(
+      input,
+      ArtifactSource(
+        kind: SourceKind.local,
+        id: 'repository.working-tree',
+        version: '0.1.2-SNAPSHOT',
+        digest: 'a' * 64,
+        license: 'MIT',
+        relativeRoot: 'vendor',
+        metadata: const {'manifest': 'reports/repository-source.json'},
+      ),
+    );
+    return RepositorySourceReview(
+      original: blueprint,
+      candidate: candidate,
+      modules: ['zero-core'],
+    );
+  }
+
+  @override
+  Future<ProjectWriteReport> preview({
+    required String repositoryRoot,
+    required String outputDirectory,
+    required BlueprintDocument blueprint,
+    required CatalogSnapshot catalog,
+  }) async => ProjectWriteReport(
+    outputDirectory: outputDirectory,
+    created: const ['README.md'],
+  );
   final calls = <BlueprintDocument>[];
   final directories = <GenerationDirectories>[];
   String actualOutput = 'K:/actual-output';
@@ -199,8 +235,19 @@ Future<void> _show(
   await _stage(tester, '审查与生成');
 }
 
-Future<void> _generate(WidgetTester tester) =>
-    _tap(tester, find.text('选择源码与输出目录'));
+Future<void> _review(WidgetTester tester) async {
+  await _tap(tester, find.byKey(const ValueKey('review-service-source')));
+  final apply = find.byKey(const ValueKey('apply-service-source-review'));
+  if (apply.evaluate().isNotEmpty) await _tap(tester, apply);
+}
+
+Future<void> _generate(WidgetTester tester) async {
+  if (find.text('等待来源审查').evaluate().isNotEmpty) await _review(tester);
+  if (find.text('生成工程').evaluate().isEmpty) return;
+  await _tap(tester, find.byKey(const ValueKey('review-generate-project')));
+  final confirm = find.byKey(const ValueKey('confirm-project-write'));
+  if (confirm.evaluate().isNotEmpty) await _tap(tester, confirm);
+}
 
 Future<void> _exportBlueprintFromToolbar(WidgetTester tester) async {
   await _tap(tester, find.byTooltip('导出蓝图或目录'));
@@ -238,8 +285,11 @@ void main() {
     expect(find.text('输出  K:/actual-output'), findsOneWidget);
     expect((picker.repositorySelections, picker.outputSelections), (1, 3));
 
+    expect(tester.widget<FilledButton>(reuse).onPressed, isNull);
+    await _review(tester);
     await _tap(tester, reuse);
-    expect((picker.repositorySelections, picker.outputSelections), (1, 3));
+    await _tap(tester, find.byKey(const ValueKey('confirm-project-write')));
+    expect((picker.repositorySelections, picker.outputSelections), (2, 3));
     expect(generator.calls, hasLength(1));
     expect(regenerator.calls.single.project.name, '改线后的设计');
     expect(regenerator.directories.single, (
@@ -268,6 +318,7 @@ void main() {
     );
     await _generate(tester);
     await _tap(tester, reuse);
+    await _tap(tester, find.byKey(const ValueKey('confirm-project-write')));
     expect((picker.repositorySelections, picker.outputSelections), (1, 1));
     await _tap(tester, find.byTooltip('最近生成结果（本次会话）'));
     expect(find.text('诊断：${missing.summary}。'), findsOneWidget);
@@ -282,11 +333,13 @@ void main() {
     picker.repository = 'K:/alternate-source';
     picker.output = 'K:/alternate-output';
     generator.actualOutput = 'K:/canonical-alternate-output';
+    await _review(tester);
     await _generate(tester);
     expect((picker.repositorySelections, picker.outputSelections), (2, 2));
     expect(find.text('源码  K:/alternate-source'), findsOneWidget);
     expect(find.text('输出  K:/canonical-alternate-output'), findsOneWidget);
     await _tap(tester, find.byTooltip('导入蓝图 JSON'));
+    await _tap(tester, find.text('替换当前设计'));
     await _stage(tester, '审查与生成');
     expect(reuse, findsNothing);
     expect(find.byTooltip('最近生成结果（本次会话）'), findsOneWidget);
@@ -409,6 +462,8 @@ void main() {
     final generator = _Generator();
     final store = _Store();
     await _show(tester, generator: generator, picker: _Picker(), store: store);
+    expect(_current(tester).artifacts, isEmpty);
+    await _review(tester);
     final before = const BlueprintCodec().encode(_current(tester));
     await _generate(tester);
     await tester.pump(const Duration(seconds: 6));
@@ -434,7 +489,7 @@ void main() {
     tester.view.physicalSize = const Size(1500, 1150);
     await tester.pumpAndSettle();
     expect(const BlueprintCodec().encode(_current(tester)), before);
-    expect(_current(tester).artifacts, isEmpty);
+    expect(_current(tester).artifacts.single.digest, 'a' * 64);
     await _tap(tester, find.widgetWithText(FilledButton, '保存草稿'));
     expect(const BlueprintCodec().encode(store.saved!), before);
     await _stage(tester, '需求与运行边界');
@@ -581,7 +636,7 @@ void main() {
     expect(repaired.historical, isFalse);
     expect(repaired.outcome, isNot(same(success)));
     expect(repaired.outcome.projectName, '拒绝之后的新设计');
-    expect(_current(tester).artifacts, isEmpty);
+    expect(_current(tester).artifacts.single.digest, 'a' * 64);
     expect(tester.takeException(), isNull);
   });
 
@@ -828,7 +883,7 @@ void main() {
     expect(find.text('旧结果：当前设计已变化，请重新审查并生成。'), findsOneWidget);
     expect(find.text('对应设计：城镇服务'), findsOneWidget);
     expect(_current(tester).project.name, '写入期间修改');
-    expect(_current(tester).artifacts, isEmpty);
+    expect(_current(tester).artifacts.single.digest, 'a' * 64);
     expect(tester.takeException(), isNull);
   });
 

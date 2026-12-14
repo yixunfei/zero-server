@@ -449,8 +449,10 @@ void main() {
     expect(generate.hitTestable(), findsOneWidget);
     expect(tester.getRect(generate).top, greaterThanOrEqualTo(0));
     expect(tester.getRect(generate).bottom, lessThanOrEqualTo(900));
-    expect(tester.widget<FilledButton>(generate).onPressed, isNotNull);
-    expect(find.text('选择源码与输出目录'), findsOneWidget);
+    expect(tester.widget<FilledButton>(generate).onPressed, isNull);
+    expect(find.text('等待来源审查'), findsOneWidget);
+    expect(find.text('可以生成运行工程'), findsNothing);
+    expect(find.byKey(const ValueKey('review-service-source')), findsOneWidget);
     expect(find.text('本地存档 · 世界 Boss 验证：待源码绑定'), findsNothing);
     expect(find.byKey(const ValueKey('review-source-details')), findsOneWidget);
     expect(tester.takeException(), isNull);

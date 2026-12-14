@@ -517,6 +517,26 @@ class BoardRelation {
   }
 }
 
+extension BoardExternalClients on ServiceAssemblyPlan {
+  List<String> externalClients(String id) {
+    String client(String role, String key) =>
+        '${processFor(role) ?? role} · $key';
+    return [
+      for (final e in nacosPublications.entries)
+        if (e.value.nodeRef == id)
+          client(e.key, materialKey('${e.key}.discovery.credentialsFile')),
+      for (final c in redisCacheModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in postgresqlRepositoryModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in mongoRepositoryModules)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+      for (final c in clickHouseViews)
+        if (c.backend.id == id) client(c.spec.ownerRef, c.materialKey),
+    ];
+  }
+}
+
 class BoardGraph {
   final List<BoardNode> nodes;
   final List<BoardEdge> edges;
@@ -637,14 +657,16 @@ class BoardGraph {
     final fixed = layout.withPositions({
       for (final id in layout.fixedNodes) id: ?positions[id],
     });
-    return fixed.withPositions(_positions(nodes, fixed, useExpandedSize: true));
+    return fixed.withPositions(
+      _positions(nodes, fixed, edges, useExpandedSize: true),
+    );
   }
 
   /// 拖动、撤销布局等纯视图变更复用同一组关系及诊断。
   BoardGraph withLayout(BoardLayout layout) => BoardGraph._(
     nodes,
     edges,
-    _positions(nodes, layout, useExpandedSize: true),
+    _positions(nodes, layout, edges, useExpandedSize: true),
     layout.expandedServices,
     layout.fixedNodes,
     _nodesByTarget,
@@ -660,8 +682,9 @@ class BoardGraph {
   factory BoardGraph.project(
     ArchitectureBlueprint graph,
     List<Diagnostic> issues,
-    BoardLayout layout,
-  ) {
+    BoardLayout layout, {
+    ServiceAssemblyPlan? assembly,
+  }) {
     final counts = <String, int>{};
     for (final object in graph.allObjects) {
       counts.update(object.id, (value) => value + 1, ifAbsent: () => 1);
@@ -684,6 +707,7 @@ class BoardGraph {
                 component.id,
           })
             _dependency(
+              assembly,
               graph.components.firstWhere((component) => component.id == id),
               issues,
               childrenByOwner[id] ?? const [],
@@ -780,7 +804,7 @@ class BoardGraph {
     return BoardGraph._(
       nodes,
       edges,
-      _positions(nodes, layout),
+      _positions(nodes, layout, edges),
       layout.expandedServices,
       layout.fixedNodes,
       targets,
@@ -985,11 +1009,13 @@ class BoardGraph {
   }
 
   static BoardNode _dependency(
+    ServiceAssemblyPlan? assembly,
     BlueprintObject object,
     List<Diagnostic> issues,
     List<BoardChild> children,
   ) {
     final type = ArchitectureDependency.read(object);
+    final clients = assembly?.externalClients(object.id) ?? const [];
     return BoardNode(
       object,
       null,
@@ -998,7 +1024,9 @@ class BoardGraph {
       ServiceKafkaBroker.isBroker(object)
           ? 'Kafka · RPC 传输组件'
           : type != null
-          ? '${type.label} · 规划'
+          ? clients.isEmpty
+                ? '${type.label} · 规划'
+                : '${type.label} · 已绑定 ${clients.length} 个客户端 · 外部待验'
           : object.attributes['provider'] == ServiceStateDomain.provider
           ? 'PostgreSQL · 独立数据库'
           : '外部基础设施',
@@ -1130,7 +1158,8 @@ class BoardGraph {
 
   static Map<String, Offset> _positions(
     List<BoardNode> nodes,
-    BoardLayout layout, {
+    BoardLayout layout,
+    List<BoardEdge> edges, {
     bool useExpandedSize = false,
   }) {
     final placed = <String, Offset>{
@@ -1148,6 +1177,63 @@ class BoardGraph {
                 layout.display.sizes[node.id] ?? BoardCardSize.standard,
               ),
     ];
+    // 多服务图按入口、内部职责和基础设施分列。每列独立避让固定位置和展开卡片。
+    if (nodes.length >= 5 &&
+        edges.isNotEmpty &&
+        nodes.any((n) => n.dependency)) {
+      final incoming = <String, int>{};
+      final outgoing = <String, int>{};
+      for (final edge in edges) {
+        incoming.update(edge.target, (v) => v + 1, ifAbsent: () => 1);
+        outgoing.update(edge.source, (v) => v + 1, ifAbsent: () => 1);
+      }
+      final ordered = [...nodes]
+        ..sort((a, b) {
+          int degree(BoardNode n) =>
+              (outgoing[n.id] ?? 0) + (incoming[n.id] ?? 0);
+          final order = degree(b).compareTo(degree(a));
+          return order != 0 ? order : a.id.compareTo(b.id);
+        });
+      final lanes = <int, int>{};
+      for (final node in ordered) {
+        final lane = node.dependency
+            ? 2
+            : !incoming.containsKey(node.id)
+            ? 0
+            : 1;
+        lanes[lane] = (lanes[lane] ?? 0) + 1;
+      }
+      final limit = math.max(3, math.sqrt(nodes.length).ceil());
+      final widths = [
+        for (var i = 0; i < 3; i++) ((lanes[i] ?? 0) / limit).ceil(),
+      ];
+      final nextY = <int, double>{};
+      final count = <int, int>{};
+      for (final node in ordered) {
+        if (placed.containsKey(node.id)) continue;
+        final lane = node.dependency
+            ? 2
+            : !incoming.containsKey(node.id)
+            ? 0
+            : 1;
+        final column =
+            widths.take(lane).fold(0, (a, b) => a + b) +
+            (count[lane] ?? 0) % widths[lane];
+        count[lane] = (count[lane] ?? 0) + 1;
+        final size = node.sizeFor(
+          layout.expandedServices.contains(node.id),
+          layout.display.sizes[node.id] ?? BoardCardSize.standard,
+        );
+        var point = Offset(60 + column * 390, nextY[column] ?? 60);
+        while (occupied.any((point & size).inflate(24).overlaps)) {
+          point += const Offset(0, 68);
+        }
+        placed[node.id] = point;
+        occupied.add(point & size);
+        nextY[column] = point.dy + size.height + 90;
+      }
+      return placed;
+    }
     final columns = math.max(2, math.sqrt(nodes.length).ceil());
     var slot = 0;
     for (final node in nodes) {

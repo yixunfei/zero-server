@@ -85,6 +85,7 @@ class ProjectRequirementsStep extends StatelessWidget {
   final void Function(BlueprintDocument draft, {required bool replace})?
   onRuntimeStarter;
   final bool hasExistingDesign;
+  final VoidCallback? onDescribe;
   final VoidCallback? onStartBlank;
   final VoidCallback? onOpenBlueprint;
   final VoidCallback? onContinueDraft;
@@ -138,6 +139,7 @@ class ProjectRequirementsStep extends StatelessWidget {
     required this.onQuickStartChanged,
     this.onRuntimeStarter,
     this.hasExistingDesign = false,
+    this.onDescribe,
     this.onStartBlank,
     this.onOpenBlueprint,
     this.onContinueDraft,
@@ -155,7 +157,10 @@ class ProjectRequirementsStep extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        StepIntro(step: step, stepIndex: stepIndex),
+        if (showQuickStart && !hasExistingDesign)
+          Text('开始设计服务器架构', style: Theme.of(context).textTheme.headlineSmall)
+        else
+          StepIntro(step: step, stepIndex: stepIndex),
         if (onStartBlank != null) ...[
           const SizedBox(height: 12),
           Wrap(
@@ -174,6 +179,12 @@ class ProjectRequirementsStep extends StatelessWidget {
                   label: const Text('打开蓝图'),
                 ),
               ),
+              if (onDescribe != null)
+                OutlinedButton.icon(
+                  onPressed: onDescribe,
+                  icon: const Icon(Icons.notes_outlined),
+                  label: const Text('描述架构'),
+                ),
               if (onContinueDraft != null)
                 OutlinedButton.icon(
                   onPressed: onContinueDraft,

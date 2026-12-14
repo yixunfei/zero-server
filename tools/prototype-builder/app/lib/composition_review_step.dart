@@ -24,6 +24,7 @@ class CompositionReviewStep extends StatelessWidget {
   final VoidCallback onGeneratePlanOnly;
   final VoidCallback? onReviewSource;
   final VoidCallback? onConfigureDeployment;
+  final ServiceLaunchGuide? guide;
   final bool sourceReviewRequired;
   final bool sourceReviewOutdated;
   final bool sourceReviewed;
@@ -46,6 +47,7 @@ class CompositionReviewStep extends StatelessWidget {
     required this.onGeneratePlanOnly,
     this.onReviewSource,
     this.onConfigureDeployment,
+    this.guide,
     this.sourceReviewRequired = false,
     this.sourceReviewOutdated = false,
     this.sourceReviewed = false,
@@ -186,6 +188,15 @@ class CompositionReviewStep extends StatelessWidget {
               ),
             ),
           if (sourceReviewOutdated) const Text('装配设计已更新，请重新审查实现来源。'),
+          if (guide case final launch?)
+            Material(
+              color: Colors.transparent,
+              child: ExpansionTile(
+                key: const ValueKey('review-launch-guide'),
+                title: Text('首次验证与启动 · ${launch.materials.length} 项外部材料'),
+                children: [SelectableText(launch.summary)],
+              ),
+            ),
           _generationActions(),
           if ((ServiceAssemblyPlan.applies(blueprint) ||
                   (readiness.profileId == roomLifecycleProfileId &&

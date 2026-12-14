@@ -133,6 +133,18 @@ Map<String, String> serviceRuntimeTests(ServiceAssemblyPlan plan) {
       if (entry.key.startsWith(name)) '$prefix${entry.key}.java': entry.value,
   };
   final shared = <String, String>{
+    if (ServiceLaunchGuide(plan).cacheProbe)
+      '${prefix}LocalCacheProbeTest.java': r'''package group.zn.zero.prototype;
+
+import org.junit.jupiter.api.Test;
+
+/** 用实际工厂、容量和关闭行为验证双缓存。 */
+class LocalCacheProbeTest {
+    @Test void isolatesSelectedCachesAndClosesBoth() throws Exception {
+        LocalCacheProbe.main(new String[0]);
+    }
+}
+''',
     ...moduleFiles('ServiceLocalActorAssembly'),
     if (plan.localPeriodicTaskModules.any((task) => !task.quartz))
       '${prefix}ServiceLocalPeriodicTaskAssemblyTest.java':

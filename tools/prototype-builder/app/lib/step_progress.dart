@@ -54,6 +54,7 @@ StepProgress stepProgress({
   required CatalogSnapshot catalog,
   required CompositionPlan plan,
   required GenerationReadiness readiness,
+  bool awaitingSource = false,
   ServiceAssemblyPlan? serviceAssembly,
 }) {
   final blockingHere = plan.diagnostics.where((diagnostic) {
@@ -140,6 +141,7 @@ StepProgress stepProgress({
         ].join(' · '),
       );
     case StepKind.review:
+      if (awaitingSource) return const StepProgress(WorkbenchStepState.todo, '待来源审查');
       if (readiness.ready && !plan.blocking) {
         return const StepProgress(WorkbenchStepState.started, '可生成');
       }
