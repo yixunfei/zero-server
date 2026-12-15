@@ -6,6 +6,52 @@ import 'package:prototype_builder_app/architecture_board_scene.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
 void main() {
+  testWidgets('没有连线的大图也能从远景进入展开的节点，再返回全图', (tester) async {
+    final graph = _denseGraph(links: false, expanded: {'role.clip0'});
+    BoardTarget? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (_, update) => ArchitectureBoardScene(
+              graph: graph,
+              selected: selected,
+              selectedNodes: const {},
+              armedSource: null,
+              layoutEditable: true,
+              onSelect: (value) => update(() => selected = value),
+              onSelectNodes: (_) {},
+              onMove: (_) => fail('定位不应改变布局'),
+              onConnect: (_, _) {},
+              onArm: (_) {},
+              onOpenInsertMenu: (_, _) {},
+              onOpenEdgeMenu: (_, _, _) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final port = find.byKey(const ValueKey('board-child:port.clip0.out'));
+    final node = find.byKey(const ValueKey('board-node:role.clip0'));
+    final far = find.byKey(const ValueKey('board-node:role.clip99'));
+    expect(far, findsOneWidget);
+    expect(port, findsNothing);
+    await tester.tap(node);
+    await tester.pumpAndSettle();
+    expect(selected?.id, 'role.clip0');
+    expect(port, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('board-center-selection')));
+    await tester.pumpAndSettle();
+    expect(port.hitTestable(), findsOneWidget);
+    expect(far, findsNothing);
+    await tester.tap(find.byTooltip('适配画板视图'));
+    await tester.pumpAndSettle();
+    expect(far, findsOneWidget);
+    expect(graph.isExpanded('role.clip0'), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('大图平移复用裁剪，越界和缩窄后保留完整视口', (tester) async {
     tester.view.physicalSize = const Size(1197, 908);
     tester.view.devicePixelRatio = 1;
@@ -49,9 +95,15 @@ void main() {
         )
         .painter!;
     final previous = base();
+    final viewport = find.byType(InteractiveViewer);
+    final camera = tester
+        .widget<InteractiveViewer>(viewport)
+        .transformationController!;
+    final original = camera.value.clone();
     final highlight = find.byKey(const ValueKey('board-edge-highlight'));
     expect(highlight, findsNothing);
     await render(boardTarget(BoardSection.service, 'role.clip0'));
+    expect(camera.value, original);
     expect(base().shouldRepaint(previous), isFalse);
     final layer = find.descendant(
       of: highlight,
@@ -79,15 +131,26 @@ void main() {
     expect(find.byKey(label), findsNothing);
     await tester.tap(find.byKey(const ValueKey('board-kind:request')));
     expect(browsed!.map((edge) => edge.id).toSet(), hasLength(300));
-    final viewport = find.byType(InteractiveViewer);
-    final camera = tester
-        .widget<InteractiveViewer>(viewport)
-        .transformationController!;
     for (var step = 0; step < 8; step++) {
       await tester.tap(find.byTooltip('放大画板'));
       await tester.pumpAndSettle();
+      if (step == 3) _expectClippedDashes(tester);
     }
-    expect(find.byKey(label), findsOneWidget);
+    // 缩放后两角暂时移出视口，仍能通过选中定位。
+    expect(find.byKey(label), findsNothing);
+    const distant = ValueKey('board-edge:link.clip.98.1');
+    expect(find.byKey(distant), findsNothing);
+    final nodes = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> && key.value.startsWith('board-node:');
+    });
+    final labels = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> && key.value.startsWith('board-edge:');
+    });
+    expect(nodes.evaluate().length, inInclusiveRange(1, 99));
+    expect(labels.evaluate().length, inInclusiveRange(1, 299));
+    final previousNodes = tester.widgetList(nodes).map((w) => w.key).toSet();
     final first = _clip(tester)!;
     _expectCoverage(tester, viewport, camera, first);
 
@@ -96,20 +159,32 @@ void main() {
     await _pan(tester, viewport, camera, const Offset(-410, 0));
     final afterPan = _clip(tester)!;
     expect(afterPan, isNot(first));
+    expect(
+      tester.widgetList(nodes).map((w) => w.key).toSet(),
+      isNot(previousNodes),
+    );
     _expectCoverage(tester, viewport, camera, afterPan);
 
     tester.view.physicalSize = const Size(620, 960);
     tester.view.devicePixelRatio = 1.25;
     await tester.pumpAndSettle();
     _expectCoverage(tester, viewport, camera, _clip(tester)!);
+    await render(boardTarget(BoardSection.link, 'link.clip.98.1'));
+    expect(find.byKey(distant), findsOneWidget);
+    expect(
+      tester.getRect(viewport).contains(tester.getCenter(find.byKey(distant))),
+      isTrue,
+    );
+    await render();
     await tester.tap(find.byTooltip('适配画板视图'));
     await tester.pumpAndSettle();
     expect(_clip(tester), isNull);
     expect(find.byKey(label), findsNothing);
+    expect(nodes, findsNWidgets(100));
   });
 }
 
-BoardGraph _denseGraph() {
+BoardGraph _denseGraph({bool links = true, Set<String> expanded = const {}}) {
   const nodes = 100;
   String role(int index) => 'role.clip$index';
   return BoardGraph.project(
@@ -143,24 +218,67 @@ BoardGraph _denseGraph() {
           ),
         ],
       ],
-      links: [
-        for (var index = 0; index < nodes; index++)
-          for (final offset in [1, 5, 12])
-            ArchitecturePortLink.create(
-              id: 'link.clip.$index.$offset',
-              name: 'Link $index.$offset',
-              sourcePortRef: 'port.clip$index.out',
-              targetPortRef: 'port.clip${(index + offset) % nodes}.in',
-              interaction: PortInteraction.requestResponse,
-            ),
-      ],
+      links: links
+          ? [
+              for (var index = 0; index < nodes; index++)
+                for (final offset in [1, 5, 12])
+                  ArchitecturePortLink.create(
+                    id: 'link.clip.$index.$offset',
+                    name: 'Link $index.$offset',
+                    sourcePortRef: 'port.clip$index.out',
+                    targetPortRef: 'port.clip${(index + offset) % nodes}.in',
+                    interaction: PortInteraction.requestResponse,
+                  ),
+            ]
+          : const [],
     ),
     const [],
     BoardLayout({
       for (var index = 0; index < nodes; index++)
         role(index): Offset((index % 10) * 350.0, (index ~/ 10) * 270.0),
-    }),
+    }, expandedServices: expanded),
   );
+}
+
+// 中等倍率下，长虚线的首尾不应把整条画板外的路径带入光栅阶段。
+// 本图的每段虚线长度不超过 12，另外留出绘制窗口的 16 单位余量。
+void _expectClippedDashes(WidgetTester tester) {
+  final clip = _clip(tester)!;
+  final margin = clip.inflate(30);
+  var crossing = false;
+  final layers = find.byWidgetPredicate((widget) {
+    final key = widget.key;
+    return key is ValueKey<(String, int)> && key.value.$1 == 'board-edge-chunk';
+  });
+  for (final layer in tester.widgetList(layers)) {
+    final paint = find.descendant(
+      of: find.byKey(layer.key!),
+      matching: find.byType(CustomPaint),
+    );
+    final canvas = TestRecordingCanvas();
+    tester
+        .widget<CustomPaint>(paint)
+        .painter!
+        .paint(canvas, tester.getSize(paint));
+    for (final call in canvas.invocations) {
+      final op = call.invocation;
+      if (op.memberName != #drawRawPoints) continue;
+      final points = op.positionalArguments[1] as List<double>;
+      expect(points.length % 4, 0);
+      expect(margin.contains(Offset(points.first, points[1])), isTrue);
+      expect(
+        margin.contains(Offset(points[points.length - 2], points.last)),
+        isTrue,
+      );
+      for (var i = 0; i < points.length; i += 4) {
+        if (clip.contains(Offset(points[i], points[i + 1])) !=
+            clip.contains(Offset(points[i + 2], points[i + 3]))) {
+          crossing = true;
+        }
+      }
+    }
+  }
+  expect(crossing, isTrue, reason: '穿过裁剪边界的短线段应原样提交');
 }
 
 Rect? _clip(WidgetTester tester) {

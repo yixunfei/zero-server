@@ -105,7 +105,8 @@ Future<BoardTarget?> findBoardObject(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setState) {
-        final words = _searchText(query).trim().split(_wordBreak);
+        final normalized = _searchText(query).trim();
+        final words = normalized.split(_wordBreak);
         final matches = results
             .where(
               (item) =>
@@ -113,6 +114,18 @@ Future<BoardTarget?> findBoardObject(
                   words.every(item.search.contains),
             )
             .toList();
+        // role.service1 也会匹配 role.service10 和所有引用它的关系。仅唯一
+        // 完整 ID 可越过这些部分匹配，重名或大小写歧义仍由用户选择。
+        final exact = normalized.isEmpty
+            ? null
+            : matches
+                  .where((item) => item.target.id?.toLowerCase() == normalized)
+                  .singleOrNull;
+        if (exact != null) {
+          matches.remove(exact);
+          matches.insert(0, exact);
+        }
+        final submit = exact ?? matches.singleOrNull;
         return AlertDialog(
           title: Text(
             overlapping != null
@@ -143,9 +156,7 @@ Future<BoardTarget?> findBoardObject(
                   textInputAction: TextInputAction.done,
                   onChanged: (value) => setState(() => query = value),
                   onSubmitted: (_) {
-                    if (matches.length == 1) {
-                      Navigator.pop(context, matches.single.target);
-                    }
+                    if (submit != null) Navigator.pop(context, submit.target);
                   },
                 ),
                 if (protocols.length > 1)
@@ -161,8 +172,18 @@ Future<BoardTarget?> findBoardObject(
                     onChanged: (value) =>
                         setState(() => protocol = value == '' ? null : value),
                   ),
-                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text(
+                    submit == null
+                        ? '匹配 ${matches.length} 项'
+                        : '匹配 ${matches.length} 项，按 Enter 定位 ${submit.target.id}',
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
                 Expanded(
+                  key: ValueKey((normalized, protocol)),
                   child: matches.isEmpty
                       ? const Center(child: Text('没有匹配的对象'))
                       : ListView.builder(

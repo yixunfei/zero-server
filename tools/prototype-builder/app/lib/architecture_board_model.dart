@@ -582,7 +582,17 @@ class BoardGraph {
       relationships.containsKey(relation) &&
       displayEdges.any((edge) => edge.members.any((member) => member.id == relation));
 
+  /// 查找、诊断定位到被过滤的关系时，临时显示它的全部线段。保留原筛选。
+  bool isFiltered(String? relation) =>
+      relation != null &&
+      (display.filter != null || display.focus != null) &&
+      relationships.containsKey(relation) &&
+      !displayEdges.any((edge) => edge.represents(relation));
+
   List<BoardEdge> displayEdgesFor(String? relation) {
+    if (isFiltered(relation)) {
+      return [...displayEdges, ...edges.where((edge) => edge.id == relation)];
+    }
     if (!isAggregated(relation)) return displayEdges;
     return [
       for (final edge in displayEdges)

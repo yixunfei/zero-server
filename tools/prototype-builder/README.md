@@ -6,6 +6,8 @@ Windows 桌面工具通过架构画板和引导表单配置服务、模块、通
 
 ### 架构画板
 
+在大图中，按 Ctrl+F 输入完整 ID 再按 Enter，可直接定位节点或关系。点击节点后，按 F 查看选区，按 0 回到全图。方向键微调位置，按住 Shift 可一次移动 10 个画板单位。更多操作见[大图编辑与定位](../../docs/migrations/20261214-builder-workbench.zh-CN.md#大图编辑与定位)。
+
 从首页选择示例或打开蓝图。预览时可以切换示例，再回来继续编辑。进入画板后可收起阶段导航和属性面板，按“适配画板视图”恢复全局视野。字段应用后按 Ctrl+S 保存草稿。首次生成服务工程时，先确认源码，再查看预计写入的文件。CLI 预览和独立运行步骤见[工作台迁移指南](../../docs/migrations/20261214-builder-workbench.zh-CN.md)。
 
 画板上的 HTTPS POST 直连可绑定接收方已有只读操作。端口选择、CLI 回放及旧蓝图操作步骤见 [HTTPS 类型化关系](../../docs/migrations/20261202-https-operation-selection.zh-CN.md)。

@@ -82,6 +82,7 @@ class ArchitectureBoard extends StatefulWidget {
 class ArchitectureBoardState extends State<ArchitectureBoard> {
   late BoardTarget? _selected = _existingTarget(widget.initialTarget);
   Set<String> _selectedNodes = const {};
+  int _locateRequest = 0;
   bool _showDeployment = false;
   bool _narrow = false;
   bool? _inspectorOpen;
@@ -918,6 +919,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
             target.section == BoardSection.process ||
             target.section == BoardSection.instanceGroup;
         _showDeployment = showDeployment;
+        if (!showDeployment) _locateRequest++;
         _select(target);
       });
     }
@@ -1520,7 +1522,10 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       title: const Text('画板快捷键'),
       content: const SingleChildScrollView(child: SizedBox(width:430, child:Text(
         'Ctrl+S　保存草稿（先应用属性修改）\n'
-        'Ctrl+F　查找节点、端口或关系\n'
+        'Ctrl+F　查找节点、端口或关系，输入完整 ID 后按 Enter 定位\n'
+        'F　定位选中对象或选区　　0　适配全图\n'
+        '+ / −　放大或缩小画板\n'
+        '方向键　移动 1 个画板单位，按住 Shift 移动 10 个单位\n'
         'Ctrl+单击　增减选区\n'
         'Shift+F10　打开节点菜单\n'
         'Ctrl+Z / Ctrl+Y　撤销 / 重做画板修改\n'
@@ -1535,8 +1540,10 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
   }
 
   Widget _workspace(BoardGraph graph, BoardLayout? layout) {
-    final topology = ArchitectureBoardScene(
+    Widget topology(double inset) => ArchitectureBoardScene(
       graph: graph,
+      locateRequest: _locateRequest,
+      rightInset: inset,
       keepEditorFocus: () => hasUncommittedChanges,
       emptyActions: Wrap(
         spacing: 8,
@@ -1589,13 +1596,13 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         }),
       ),
     );
-    final scene = Stack(
+    Widget scene(double inset) => Stack(
       fit: StackFit.expand,
       children: [
         Visibility(
           visible: !_showDeployment,
           maintainState: true,
-          child: topology,
+          child: topology(inset),
         ),
         if (_showDeployment)
           ArchitectureBoardDeployment(
@@ -1646,7 +1653,10 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            Positioned.fill(right: wide && open ? panel + 1 : 0, child: scene),
+            Positioned.fill(
+              right: wide && open ? panel + 1 : 0,
+              child: scene(!wide && open ? panel : 0),
+            ),
             Positioned(
               right: 0,
               top: 0,

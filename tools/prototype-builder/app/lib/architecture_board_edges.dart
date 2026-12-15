@@ -30,6 +30,8 @@ class _Stroke {
     height: 42,
   );
   late final Path dashed = _dashes();
+  late final Float32List overviewDashes = _overviewDashes();
+  late final Path distantDashes = _dashes(minimumStep: 80);
   late final Path responseArrow = _responseArrow();
   late final List<Offset> _segments = _hitSegments();
 
@@ -63,12 +65,69 @@ class _Stroke {
     return distance;
   }
 
-  Path _dashes() {
+  double _dashStep(PathMetric line) {
+    final base = edge.kind == BoardRelationshipKind.access ? 8.0 : 17.0;
+    return math.max(base, line.length / 512);
+  }
+
+  // 概览将每段短虚线的两个端点一次提交，避免缩放时反复光栅化数百条子路径。
+  // 起止位置仍沿原曲线取样，选中高亮、近景和命中检测继续使用精细几何。
+  Float32List _overviewDashes() {
+    final line = metric!;
+    final step = math.max(24.0, _dashStep(line));
+    final count = (line.length / step).ceil();
+    final points = Float32List(count * 4);
+    for (var i = 0; i < count; i++) {
+      final at = i * step;
+      final a = line.getTangentForOffset(at)!.position;
+      final b = line
+          .getTangentForOffset(math.min(at + step * .48, line.length))!
+          .position;
+      points[i * 4] = a.dx;
+      points[i * 4 + 1] = a.dy;
+      points[i * 4 + 2] = b.dx;
+      points[i * 4 + 3] = b.dy;
+    }
+    return points;
+  }
+
+  /// 长连线可能只穿过视口一角。跳过完全在外侧的首尾虚线段，跨边界的
+  /// 线段整段保留，实际裁剪仍由画布完成。只创建视图，不复制原始端点。
+  Float32List visibleDashes(Rect clip) {
+    final points = overviewDashes;
+    bool outside(int i) {
+      final x = points[i];
+      final y = points[i + 1];
+      final endX = points[i + 2];
+      final endY = points[i + 3];
+      return x < clip.left && endX < clip.left ||
+          x > clip.right && endX > clip.right ||
+          y < clip.top && endY < clip.top ||
+          y > clip.bottom && endY > clip.bottom;
+    }
+
+    var start = 0;
+    var end = points.length;
+    while (start < end && outside(start)) {
+      start += 4;
+    }
+    while (start < end && outside(end - 4)) {
+      end -= 4;
+    }
+    return start == 0 && end == points.length
+        ? points
+        : Float32List.sublistView(points, start, end);
+  }
+
+  Path _dashes({double minimumStep = 0}) {
     final path = Path();
     final line = metric;
     if (line == null) return path;
-    final base = edge.kind == BoardRelationshipKind.access ? 8.0 : 17.0;
-    final step = math.max(base, line.length / 512);
+    // 两个相邻端口之间也要能看出虚线，较短的关系尽量保留三段。
+    final step = math.max(
+      math.min(minimumStep, line.length / 3),
+      _dashStep(line),
+    );
     for (var at = 0.0; at < line.length; at += step) {
       path.addPath(
         line.extractPath(at, math.min(at + step * 0.48, line.length)),
@@ -285,6 +344,7 @@ class _EdgePainter extends CustomPainter {
   final List<_Stroke> strokes;
   final List<Rect> labelBounds;
   final bool overview;
+  final bool distant;
   final Set<String> adjacent;
   final String? selected;
   final ColorScheme colors;
@@ -298,6 +358,7 @@ class _EdgePainter extends CustomPainter {
     this.guide, {
     this.origin = Offset.zero,
     this.overview = false,
+    this.distant = false,
     this.adjacent = const {},
     this.clipWindow,
   }) : labelBounds = [for (final stroke in strokes) stroke.labelBounds],
@@ -332,18 +393,29 @@ class _EdgePainter extends CustomPainter {
               BoardRelationshipKind.access => colors.secondary,
             };
       pen.strokeWidth = isSelected
-          ? 3.3
+          ? (distant ? 10 : 3.3)
           : edge.members.isNotEmpty
           ? 2.8
           : 2.2;
       final metric = stroke.metric;
-      if (metric == null) continue;
-      canvas.drawPath(
-        edge.kind != BoardRelationshipKind.request || edge.draft
-            ? stroke.dashed
-            : stroke.path,
-        pen,
-      );
+      if (metric == null || metric.length == 0) continue;
+      final dashed = edge.kind != BoardRelationshipKind.request || edge.draft;
+      if (dashed && overview && !isSelected && clipWindow != null) {
+        pen.strokeCap = StrokeCap.butt;
+        if (clip == null) {
+          canvas.drawPath(stroke.distantDashes, pen);
+        } else {
+          final points = stroke.visibleDashes(visible!);
+          if (points.isNotEmpty) {
+            canvas.drawRawPoints(PointMode.lines, points, pen);
+          }
+        }
+        pen.strokeCap = StrokeCap.round;
+      } else {
+        canvas.drawPath(dashed ? stroke.dashed : stroke.path, pen);
+      }
+      // 极远视图的端口和箭头只占一两个像素，只标出当前选择的方向。
+      if (distant && !isSelected) continue;
       endpoint.color = pen.color;
       if (stroke.edge.sourcePortRef != null) {
         canvas.drawCircle(stroke.start, 3.5, endpoint);
@@ -353,8 +425,9 @@ class _EdgePainter extends CustomPainter {
       }
       final tip = metric.getTangentForOffset(metric.length);
       if (tip != null) {
-        final backwards = tip.position - tip.vector * 10;
-        final side = Offset(-tip.vector.dy, tip.vector.dx) * 5;
+        final length = distant ? 26.0 : 10.0;
+        final backwards = tip.position - tip.vector * length;
+        final side = Offset(-tip.vector.dy, tip.vector.dx) * (length / 2);
         canvas.drawLine(backwards + side, tip.position, pen);
         canvas.drawLine(backwards - side, tip.position, pen);
       }
@@ -397,6 +470,7 @@ class _EdgePainter extends CustomPainter {
   bool shouldRepaint(covariant _EdgePainter oldDelegate) =>
       oldDelegate.selected != selected ||
       oldDelegate.overview != overview ||
+      oldDelegate.distant != distant ||
       !setEquals(oldDelegate.adjacent, adjacent) ||
       oldDelegate.colors != colors ||
       oldDelegate.guide != guide ||

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
-import 'dart:ui' show PathMetric;
+import 'dart:typed_data';
+import 'dart:ui' show PathMetric, PointMode;
 
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals, setEquals;
 import 'package:flutter/gestures.dart';
@@ -16,6 +17,10 @@ part 'architecture_board_edges.dart';
 /// 画板视口负责坐标换算、移动手势和拉线命中，提交时才改变设计历史。
 class ArchitectureBoardScene extends StatefulWidget {
   final BoardGraph graph;
+  /// 每次显式查找成功递增。再次选择同一个对象也需要定位。
+  final int locateRequest;
+  /// 窄窗口中由浮动属性栏遮挡的宽度。
+  final double rightInset;
   final BoardTarget? selected;
   final Set<String> selectedNodes;
   final String? armedSource;
@@ -48,6 +53,8 @@ class ArchitectureBoardScene extends StatefulWidget {
   const ArchitectureBoardScene({
     super.key,
     required this.graph,
+    this.locateRequest = 0,
+    this.rightInset = 0,
     required this.selected,
     required this.selectedNodes,
     required this.armedSource,
@@ -90,12 +97,14 @@ typedef _NodeVisual = ({
   bool layoutEditable,
   BoardCardSize size,
   bool overview,
+  bool distant,
 });
 
 class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   static const _minScale = 0.025;
   static const _maxScale = 2.5;
   static const _edgeClipThreshold = 256;
+  static const _nodeClipThreshold = 100;
   static const _minEdgeClipScale = 0.42;
   // 视图原点偏移，允许在旧蓝图原点的左侧和上方继续编辑。
   static const _canvasOrigin = Offset(
@@ -116,13 +125,22 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   bool _boxSelection = false;
   bool _showMinimap = false;
   bool _zoomedOut = false;
-  bool get _overview => _zoomedOut && _baseStrokes.length >= 8;
+  bool _distant = false;
+  bool get _manyNodes => widget.graph.nodes.length >= _nodeClipThreshold;
+  bool get _denseScene => _manyNodes || _baseStrokes.length >= _edgeClipThreshold;
+  bool get _overview => _zoomedOut && (_manyNodes || _baseStrokes.length >= 8);
 
   void _scaleChanged() {
     final scale = _transform.value.getMaxScaleOnAxis();
     // 在分级边界留出回差，避免触控板缩放反复重建标签。
     final far = scale < (_zoomedOut ? 1 : .92);
-    if (far != _zoomedOut) setState(() => _zoomedOut = far);
+    final distant = scale < (_distant ? .26 : .21);
+    if (far != _zoomedOut || distant != _distant) {
+      setState(() {
+        _zoomedOut = far;
+        _distant = distant;
+      });
+    }
   }
 
   bool _showLabel(BoardEdge edge) =>
@@ -148,6 +166,9 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   @override
   void initState() {
     super.initState();
+    // 首帧还没有视口尺寸。大图先用概览，适配后再决定是否需要展开标签。
+    _zoomedOut = _denseScene;
+    _distant = _zoomedOut && widget.graph.nodes.length >= 256;
     _transform.addListener(_updateEdgePaintClip);
     _transform.addListener(_scaleChanged);
     _afterLayout(_fit);
@@ -159,7 +180,10 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final oldRelation = _relation(oldWidget);
     final relation = _relation(widget);
     final changedExpansion = oldRelation != relation &&
-        (oldWidget.graph.isAggregated(oldRelation) || widget.graph.isAggregated(relation));
+        (oldWidget.graph.isAggregated(oldRelation) ||
+            oldWidget.graph.isFiltered(oldRelation) ||
+            widget.graph.isAggregated(relation) ||
+            widget.graph.isFiltered(relation));
     if (!identical(widget.graph, oldWidget.graph)) {
       _moving = null;
       _dragOrigin = null;
@@ -186,7 +210,12 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         .difference(oldWidget.graph.expandedServices)
         .firstOrNull;
     final selected = widget.selected;
-    if (widget.graph.nodes.length > oldWidget.graph.nodes.length) {
+    if (widget.locateRequest != oldWidget.locateRequest) {
+      _afterLayout(() {
+        _centerSelection();
+        if (widget.keepEditorFocus?.call() != true) _keyboard.requestFocus();
+      });
+    } else if (widget.graph.nodes.length > oldWidget.graph.nodes.length) {
       final subgraph = widget.placedSubgraph;
       final addedSubgraph = subgraph.any(
         (id) => widget.graph.positions.containsKey(id) &&
@@ -297,9 +326,15 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   Size? _lastViewportSize;
   bool _followViewport = true;
 
+  Size get _visibleSize {
+    final size = _viewport.size;
+    final width = size.width - widget.rightInset;
+    return width >= 120 ? Size(width, size.height) : size;
+  }
+
   void _center(Offset point, double scale, {double offsetY = 0}) {
     final origin =
-        _viewport.size.center(Offset.zero) + Offset(0, offsetY) - point * scale;
+        _visibleSize.center(Offset.zero) + Offset(0, offsetY) - point * scale;
     _transform.value = Matrix4.identity()
       ..setEntry(0, 0, scale)
       ..setEntry(1, 1, scale)
@@ -352,7 +387,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   void _fitBounds(Rect bounds) {
-    final available = _viewport.size;
+    final available = _visibleSize;
     final scale = math
         .min(
           (available.width - 64) / math.max(1, bounds.width),
@@ -412,7 +447,11 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     }
     final scene = rect.center;
     final scaled = MatrixUtils.transformPoint(_transform.value, scene);
-    if (!(Offset.zero & _viewport.size).deflate(56).contains(scaled)) {
+    // 全图边缘的卡片可能比安全边距还小。只要卡片可见，普通点击就不移动视口。
+    final view = Offset.zero & _visibleSize;
+    final card = MatrixUtils.transformRect(_transform.value, rect);
+    if (view.contains(card.topLeft) && view.contains(card.bottomRight)) return;
+    if (!view.deflate(56).contains(scaled)) {
       _center(scene, _transform.value.getMaxScaleOnAxis());
     }
   }
@@ -421,13 +460,21 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final owner = widget.graph.nodeForTarget(widget.selected?.id);
     final selected = <String>{...widget.selectedNodes, if (owner != null) owner.id};
     if (selected.isEmpty) {
+      Rect? bounds;
       for (final stroke in _baseStrokes) {
         if (stroke.edge.represents(widget.selected?.id)) {
-          selected.addAll([stroke.edge.source, stroke.edge.target]);
+          final segment = stroke.paintBounds
+              .expandToInclude(stroke.labelBounds)
+              .expandToInclude(_baseRects[stroke.edge.source]!)
+              .expandToInclude(_baseRects[stroke.edge.target]!);
+          bounds = bounds?.expandToInclude(segment) ?? segment;
         }
       }
+      if (bounds == null) return;
+      _followViewport = false;
+      _fitBounds(bounds);
+      return;
     }
-    if (selected.isEmpty) return;
     _followViewport = false;
     _revealSubgraph(selected);
   }
@@ -447,13 +494,14 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     }
   }
 
-  void _zoom(double ratio) {
+  void _zoom(double ratio) => _zoomTo(_transform.value.getMaxScaleOnAxis() * ratio);
+
+  void _zoomTo(double scale) {
     _followViewport = false;
-    final scale = (_transform.value.getMaxScaleOnAxis() * ratio).clamp(
-      _minScale,
-      _maxScale,
+    _center(
+      _transform.toScene(_visibleSize.center(Offset.zero)),
+      scale.clamp(_minScale, _maxScale),
     );
-    _center(_transform.toScene(_viewport.size.center(Offset.zero)), scale);
   }
 
   void _selectNode(BoardNode node) {
@@ -549,37 +597,74 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final move = _moving;
     if (move == null) return;
     final requested = _point(details.globalPosition) - _dragOrigin!;
-    final positions = move.from.values;
-    const limit = BoardLayout.coordinateLimit;
-    // 所选节点共用同一位移，触及边界也保持彼此间距。
-    final minDelta = Offset(
-      -limit - positions.map((point) => point.dx).reduce(math.min),
-      -limit - positions.map((point) => point.dy).reduce(math.min),
-    );
-    final maxDelta = Offset(
-      limit - positions.map((point) => point.dx).reduce(math.max),
-      limit - positions.map((point) => point.dy).reduce(math.max),
-    );
-    final clamped = Offset(
-      requested.dx.clamp(minDelta.dx, maxDelta.dx),
-      requested.dy.clamp(minDelta.dy, maxDelta.dy),
-    );
+    final limits = _movementLimits(move.from.values);
+    final clamped = _clampDelta(requested, limits);
     final snap = _snap?.resolve(
       clamped,
-      minDelta: minDelta,
-      maxDelta: maxDelta,
+      minDelta: limits.topLeft,
+      maxDelta: limits.bottomRight,
       scale: _transform.value.getMaxScaleOnAxis(),
     );
     final delta = snap?.delta ?? clamped;
     setState(() {
       _snapGuides = snap?.guides ?? const [];
-      _moving = (
-        from: move.from,
-        at: {
-          for (final entry in move.from.entries) entry.key: entry.value + delta,
-        },
-      );
+      _moving = (from: move.from, at: _translated(move.from, delta));
     });
+  }
+
+  Rect _movementLimits(Iterable<Offset> positions) {
+    const limit = BoardLayout.coordinateLimit;
+    // 所选节点共用同一位移，触及边界也保持彼此间距。
+    return Rect.fromLTRB(
+      -limit - positions.map((point) => point.dx).reduce(math.min),
+      -limit - positions.map((point) => point.dy).reduce(math.min),
+      limit - positions.map((point) => point.dx).reduce(math.max),
+      limit - positions.map((point) => point.dy).reduce(math.max),
+    );
+  }
+
+  Offset _clampDelta(Offset delta, Rect limits) => Offset(
+    delta.dx.clamp(limits.left, limits.right),
+    delta.dy.clamp(limits.top, limits.bottom),
+  );
+
+  Map<String, Offset> _translated(Map<String, Offset> from, Offset delta) => {
+    for (final entry in from.entries) entry.key: entry.value + delta,
+  };
+
+  bool get _gestureActive =>
+      _moving != null || _boxSelection || _wire != null || widget.armedSource != null;
+
+  KeyEventResult _nudge(FocusNode focus, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!focus.hasPrimaryFocus || event is KeyUpEvent || _gestureActive ||
+        !widget.layoutEditable || widget.keepEditorFocus?.call() == true ||
+        keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final direction = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowLeft => const Offset(-1, 0),
+      LogicalKeyboardKey.arrowRight => const Offset(1, 0),
+      LogicalKeyboardKey.arrowUp => const Offset(0, -1),
+      LogicalKeyboardKey.arrowDown => const Offset(0, 1),
+      _ => null,
+    };
+    if (direction == null) return KeyEventResult.ignored;
+    final ids = widget.selectedNodes.isNotEmpty
+        ? widget.selectedNodes
+        : <String>{?widget.selected?.id};
+    final graph = widget.graph;
+    if (ids.isEmpty || ids.any((id) =>
+        !graph.positions.containsKey(id) || graph.nodeForTarget(id)?.unique != true)) {
+      return KeyEventResult.ignored;
+    }
+    final from = {for (final id in ids) id: graph.positions[id]!};
+    final delta = _clampDelta(
+      direction * (keys.isShiftPressed ? 10 : 1),
+      _movementLimits(from.values),
+    );
+    if (delta != Offset.zero) widget.onMove(_translated(from, delta));
+    return KeyEventResult.handled;
   }
 
   void _finishMove({bool cancelled = false}) {
@@ -679,6 +764,15 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
+      if (!_gestureActive) ...{
+        const SingleActivator(LogicalKeyboardKey.digit0): _fit,
+        const SingleActivator(LogicalKeyboardKey.keyF): _centerSelection,
+        const SingleActivator(LogicalKeyboardKey.equal): () => _zoom(1.25),
+        const SingleActivator(LogicalKeyboardKey.equal, shift: true): () => _zoom(1.25),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd): () => _zoom(1.25),
+        const SingleActivator(LogicalKeyboardKey.minus): () => _zoom(.8),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract): () => _zoom(.8),
+      },
       const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
           ?widget.onUndo,
       if (widget.onRedo case final redo?) ...{
@@ -717,6 +811,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     },
     child: Focus(
       focusNode: _keyboard,
+      onKeyEvent: _nudge,
       child: Listener(
         onPointerDown: (_) {
           if (widget.keepEditorFocus?.call() != true) _keyboard.requestFocus();
@@ -747,7 +842,8 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       });
     }
     _lastViewportSize = size;
-    if (_baseStrokes.length < _edgeClipThreshold) {
+    if (!_denseScene) {
+      _edgeViewport = null;
       return _viewportScene(context);
     }
     _edgeViewport = (size: size, dpr: MediaQuery.devicePixelRatioOf(context));
@@ -757,7 +853,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
 
   void _updateEdgePaintClip() {
     final viewport = _edgeViewport;
-    if (viewport == null || _baseStrokes.length < _edgeClipThreshold) return;
+    if (viewport == null) return;
     final scale = _transform.value.getMaxScaleOnAxis();
     if (scale < _minEdgeClipScale || viewport.size.isEmpty) {
       _edgePaintClip.value = null;
@@ -821,6 +917,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
 
   Widget _viewportScene(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final visibleWidth = (_lastViewportSize?.width ?? 0) - widget.rightInset;
     final rects = _rects;
     final bounds = _bounds(rects.values);
     final strokes = _previewStrokes(rects);
@@ -899,13 +996,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                         ),
                       ),
                     ),
-                    ..._sceneChunks('labels', [
-                      for (final stroke in strokes) if (_showLabel(stroke.edge)) _edgeLabel(stroke),
-                    ]),
-                    ..._sceneChunks('nodes', [
-                      for (final node in widget.graph.nodes)
-                        _node(node, rects[node.id]!),
-                    ]),
+                    Positioned.fill(child: _objects(strokes, rects)),
                   ],
                 ),
               ),
@@ -919,10 +1010,10 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                 widget.emptyActions ??
                 const IgnorePointer(child: Text('添加服务器，或右键空白处在当前位置插入节点。')),
           ),
-        if (strokes.isNotEmpty && (_lastViewportSize?.width ?? 0) >= 320 && !_boxSelection && wire == null)
+        if (strokes.isNotEmpty && visibleWidth >= 320 && !_boxSelection && wire == null)
           Positioned(
-            right: 12,
-            bottom: (_lastViewportSize?.width ?? 0) >= 620 ? 12 : 62,
+            right: widget.rightInset + 12,
+            bottom: visibleWidth >= 690 ? 12 : 62,
             child: _relationshipLegend(context, strokes),
           ),
         if (_boxSelection) ...[
@@ -974,11 +1065,13 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
             ),
           ),
         if (_showMinimap &&
+            visibleWidth >= 64 &&
             bounds != null &&
             !_boxSelection &&
             widget.armedSource == null &&
             wire == null)
           Positioned.fill(
+            right: widget.rightInset,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final viewport = constraints.biggest;
@@ -1031,6 +1124,23 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                   onPressed: () => _zoom(0.8),
                   icon: const Icon(Icons.remove),
                 ),
+                if (visibleWidth >= 430)
+                  SizedBox(
+                    width: 62,
+                    child: Tooltip(
+                      message: '恢复到 100%',
+                      child: TextButton(
+                        key: const ValueKey('board-zoom-percent'),
+                        style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                        onPressed: () => _zoomTo(1),
+                        child: ValueListenableBuilder(
+                          valueListenable: _transform,
+                          builder: (_, matrix, _) =>
+                              Text('${(matrix.getMaxScaleOnAxis() * 100).round()}%'),
+                        ),
+                      ),
+                    ),
+                  ),
                 IconButton(
                   tooltip: '放大画板',
                   onPressed: () => _zoom(1.25),
@@ -1191,6 +1301,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
             null,
             origin: bounds.topLeft,
             overview: _overview,
+            distant: _distant,
             adjacent: adjacent,
             clipWindow: _edgePaintClip,
           ),
@@ -1199,22 +1310,65 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     );
   }
 
-  Iterable<Widget> _sceneChunks(String layer, List<Widget> views) sync* {
+  // 近景沿用连线的带余量裁剪区。跨区才更新可见集合，平移不必每帧重建。
+  // 节点保留在固定分块里，避免展开列表在相邻节点进出视口时丢失滚动位置。
+  Widget _objects(List<_Stroke> strokes, Map<String, Rect> rects) {
+    Widget layer(Rect? clip) {
+      final selected = widget.selected?.id;
+      final owner = widget.graph.nodeForTarget(selected);
+      bool include(BoardNode node) =>
+          clip == null ||
+          clip.overlaps(rects[node.id]!) ||
+          node == owner ||
+          widget.graph.isExpanded(node.id) ||
+          widget.selectedNodes.contains(node.id) ||
+          _moving?.at.containsKey(node.id) == true ||
+          _wire?.source == node.id;
+      if (clip != null) {
+        _edgeViews.removeWhere((_, entry) =>
+            !entry.selected && !clip.overlaps(entry.bounds));
+        _nodeViews.removeWhere((_, entry) => !include(entry.visual.node));
+      }
+      return Stack(
+        children: [
+          ..._sceneChunks('labels', [
+            for (final stroke in strokes)
+              if (_showLabel(stroke.edge) &&
+                  (clip == null || clip.overlaps(stroke.labelBounds) ||
+                      stroke.edge.represents(selected)))
+                _edgeLabel(stroke),
+          ]),
+          ..._sceneChunks('nodes', [
+            for (final node in widget.graph.nodes)
+              include(node) ? _node(node, rects[node.id]!) : null,
+          ]),
+        ],
+      );
+    }
+
+    if (!_denseScene) return layer(null);
+    return ValueListenableBuilder<Rect?>(
+      valueListenable: _edgePaintClip,
+      child: _overview ? layer(null) : null,
+      builder: (_, clip, overview) => overview ?? layer(clip),
+    );
+  }
+
+  Iterable<Widget> _sceneChunks(String layer, List<Widget?> views) sync* {
     if (views.length < 256) {
-      yield* views;
+      yield* views.nonNulls;
       return;
     }
     const count = 32;
     for (var start = 0; start < views.length; start += count) {
+      final children = views
+          .sublist(start, math.min(start + count, views.length))
+          .nonNulls.toList();
+      if (children.isEmpty) continue;
       yield Positioned.fill(
         key: ValueKey(('board-scene-chunk', layer, start)),
         child: RepaintBoundary(
-          child: Stack(
-            children: views.sublist(
-              start,
-              math.min(start + count, views.length),
-            ),
-          ),
+          child: Stack(children: children),
         ),
       );
     }
@@ -1277,6 +1431,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       layoutEditable: widget.layoutEditable,
       size: widget.graph.cardSize(node.id),
       overview: _overview && !ownsSelection && !widget.graph.isExpanded(node.id),
+      distant: _distant && _manyNodes,
     );
     final cached = _nodeViews[node.id];
     if (cached?.visual == visual) return cached!.view;
@@ -1295,6 +1450,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         node: node,
         cardSize: visual.size,
         overview: visual.overview,
+        distant: visual.distant,
         expanded: visual.expanded,
         fixed: visual.fixed,
         selectedChild: visual.selectedChild,
@@ -1519,6 +1675,7 @@ class _NodeCard extends StatelessWidget {
   final BoardNode node;
   final BoardCardSize cardSize;
   final bool overview;
+  final bool distant;
   final bool expanded;
   final bool fixed;
   final String? selectedChild;
@@ -1551,6 +1708,7 @@ class _NodeCard extends StatelessWidget {
     required this.node,
     required this.cardSize,
     required this.overview,
+    required this.distant,
     required this.expanded,
     required this.fixed,
     required this.selectedChild,
@@ -1591,7 +1749,10 @@ class _NodeCard extends StatelessWidget {
         : node.design?.remote == false
         ? '本地模块'
         : '逻辑服务';
-    final card = Material(
+    final compact = distant && !selected && !armed && !candidate;
+    final card = compact && !expanded
+        ? _distantCard(theme, kind, needsRepair)
+        : Material(
       color: node.dependency ? colors.surfaceContainer : colors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
@@ -1601,7 +1762,7 @@ class _NodeCard extends StatelessWidget {
               : candidate
               ? colors.tertiary
               : colors.outlineVariant,
-          width: selected || armed || candidate ? 2 : 1,
+          width: distant && selected ? 12 : selected || armed || candidate ? 2 : 1,
         ),
       ),
       child: Column(
@@ -1683,7 +1844,73 @@ class _NodeCard extends StatelessWidget {
         onPanUpdate: onMoveStart == null ? null : onMoveUpdate,
         onPanEnd: onMoveStart == null ? null : onMoveEnd,
         onPanCancel: onMoveStart == null ? null : onMoveCancel,
-        child: card,
+        // 远景不绘制几乎不可读的端口列表，但保留展开状态和滚动位置。
+        child: expanded
+            ? Stack(
+                fit: StackFit.expand,
+                children: [
+                  Offstage(offstage: compact, child: card),
+                  if (compact) _distantCard(theme, kind, needsRepair),
+                ],
+              )
+            : card,
+      ),
+    );
+  }
+
+  // 全图缩到卡片只有几十个像素宽时，突出节点名称、类型和异常状态。
+  // 展开和拉线仍走同一组控件；选中后还原卡片内容。
+  Widget _distantCard(ThemeData theme, String kind, bool needsRepair) {
+    final colors = theme.colorScheme;
+    final accent = needsRepair
+        ? colors.error
+        : node.dependency ? colors.tertiary : colors.outline;
+    return Tooltip(
+      message: '${node.name} · ${node.id}\n${needsRepair ? '需要修正' : node.contextLabel}',
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: node.dependency ? colors.tertiaryContainer : colors.surfaceContainerHigh,
+          border: Border.all(color: accent, width: 5),
+        ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned(
+              left: 14, right: 14,
+              child: Semantics(
+                selected: selected,
+                child: Text(
+                  key: ValueKey('board-node:${node.id}'),
+                  node.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineLarge?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: node.dependency ? colors.onTertiaryContainer : colors.onSurface,
+                  ),
+                  semanticsLabel: '$kind ${node.name}${needsRepair ? ' 需要修正' : ''}',
+                ),
+              ),
+            ),
+            if (fixed)
+              const Positioned(top: 8, left: 8, child: Icon(Icons.push_pin_outlined)),
+            if (onToggleExpanded != null)
+              Positioned(
+                top: 5, right: 5,
+                child: _CardControl(
+                  child: IconButton(
+                    key: ValueKey('board-expand:${node.id}'),
+                    tooltip: expanded ? '折叠 ${node.name}' : '展开 ${node.name}',
+                    onPressed: onToggleExpanded,
+                    icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                  ),
+                ),
+              ),
+            if (node.canStartWire)
+              Positioned(bottom: 5, right: 7, child: _connector(colors)),
+          ],
+        ),
       ),
     );
   }
