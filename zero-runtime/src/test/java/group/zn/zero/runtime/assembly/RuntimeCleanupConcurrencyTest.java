@@ -11,6 +11,7 @@ import group.zn.zero.runtime.api.ComponentKey;
 import group.zn.zero.runtime.api.GameRuntime;
 import group.zn.zero.runtime.api.RuntimeState;
 import group.zn.zero.runtime.diagnostics.RuntimeAssemblyException;
+import group.zn.zero.runtime.diagnostics.RuntimeErrorCode;
 import group.zn.zero.runtime.spi.ComponentContribution;
 import group.zn.zero.runtime.spi.ComponentDescriptor;
 import group.zn.zero.runtime.spi.RuntimeProviders;
@@ -25,6 +26,24 @@ import org.junit.jupiter.api.Test;
 class RuntimeCleanupConcurrencyTest {
     /** 测试能力。 */
     private static final ComponentKey<String> VALUE = ComponentKey.single("cleanup.value", String.class);
+
+    /** 内层启动必须直接拒绝，不能让外层启动等待自己的组件直至超时。 */
+    @Test void nestedStartIsRejectedWithoutFailingTheOriginalStart() {
+        var ref = new AtomicReference<GameRuntime>();
+        Runnable nested = () -> {
+            var failure = assertThrows(RuntimeAssemblyException.class, ref.get()::start);
+            assertEquals(RuntimeErrorCode.RUNTIME_REUSE_REJECTED, failure.errorCode());
+        };
+        try (var runtime = build(context -> ComponentContribution.builder().bind(VALUE, "value")
+                .lifecycle(new CallbackLifecycle(nested, nested)).build())) {
+            ref.set(runtime);
+            runtime.start();
+            assertEquals(RuntimeState.RUNNING, runtime.runtimeState());
+            runtime.stop();
+            assertEquals(RuntimeState.STOPPED, runtime.runtimeState());
+        }
+    }
+
     /** 外部关闭等待并发报告不得死锁。 */
     @Test void resourceCloseCanWaitForConcurrentReport() {
         var ref = new AtomicReference<GameRuntime>();

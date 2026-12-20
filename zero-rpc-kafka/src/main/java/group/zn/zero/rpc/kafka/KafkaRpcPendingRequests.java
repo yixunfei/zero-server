@@ -23,6 +23,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Kafka RPC pending 请求表。
  *
+ * <p>每次发送都应分配新的 correlationId。例如，同一次只读查询重试时保留 traceId，
+ * 为第二次尝试生成新的 correlationId。响应只携带这两项标识，若同时复用，
+ * 等待表无法区分旧响应与新响应。调用方超时也不代表远端未执行。
+ *
  * @author zn
  */
 public final class KafkaRpcPendingRequests implements AutoCloseable {
@@ -179,16 +183,22 @@ public final class KafkaRpcPendingRequests implements AutoCloseable {
         if (closed.get()) {
             return rejectedFuture(current, RpcErrorCode.TRANSPORT_UNAVAILABLE, "kafka rpc pending requests is closed");
         }
-        long timeoutMillis = Duration.between(Instant.now(), current.timeoutAt()).toMillis();
-        if (timeoutMillis <= 0L) {
+        if (current.timeoutAt().isBefore(Instant.now().plusMillis(1))) {
             return rejectedFuture(current, RpcErrorCode.REQUEST_TIMEOUT, "rpc request already timed out");
+        }
+        // 时间轮和 Kafka 信封均使用 epoch 毫秒。在取得许可前验证，避免登记后转换溢出而无法回收。
+        final long deadlineMillis;
+        try {
+            deadlineMillis = current.timeoutAt().toEpochMilli();
+        } catch (ArithmeticException invalidDeadline) {
+            return rejectedFuture(current, RpcErrorCode.INVALID_REQUEST, "rpc deadline outside epoch millisecond range");
         }
         if (!permits.tryAcquire()) {
             return rejectedFuture(current, RpcErrorCode.TRANSPORT_UNAVAILABLE, "kafka rpc pending requests is full");
         }
         CompletableFuture<RpcResponse> future = new CompletableFuture<>();
         PendingRequest pending = new PendingRequest(
-                current.timeoutAt(),
+                deadlineMillis,
                 current.traceId(),
                 current.serviceName(),
                 current.methodName(),
@@ -244,13 +254,21 @@ public final class KafkaRpcPendingRequests implements AutoCloseable {
      * 完成响应。
      *
      * @param response RPC 响应；不可为空。
-     * @return true 表示找到并完成 pending 请求；线程安全。
+     * @return 仅当关联 ID 与 traceId 都匹配且响应在截止前被接受时返回 true。
+     *         不匹配的响应保留原登记，已过期的匹配请求按超时结算。线程安全。
      * @throws NullPointerException 当响应为空时抛出。
      */
     public boolean complete(final RpcResponse response) {
         RpcResponse current = Objects.requireNonNull(response, "response");
-        PendingRequest pending = pendingRequests.remove(current.correlationId());
-        if (pending == null) {
+        String correlationId = current.correlationId();
+        PendingRequest pending = pendingRequests.get(correlationId);
+        if (pending == null || !pending.traceId().equals(current.traceId())
+                || !pendingRequests.remove(correlationId, pending)) {
+            return false;
+        }
+        // 周期扫描可能滞后，回包也必须按时间轮使用的同一毫秒截止时间裁决。
+        if (pending.deadlineMillis() <= System.currentTimeMillis()) {
+            completeTimeout(correlationId, pending);
             return false;
         }
         finish(pending);
@@ -421,15 +439,20 @@ public final class KafkaRpcPendingRequests implements AutoCloseable {
             return;
         }
         if (pendingRequests.remove(correlationId, pending)) {
-            finish(pending);
-            timeoutCount.incrementAndGet();
-            pending.future().completeExceptionally(ZeroException.of(
-                    RpcErrorCode.REQUEST_TIMEOUT,
-                    "kafka rpc request timed out",
-                    null));
-            observe(RpcTransportEventType.PENDING_TIMED_OUT, correlationId, pending,
-                    RpcErrorCode.REQUEST_TIMEOUT, "kafka rpc request timed out");
+            completeTimeout(correlationId, pending);
         }
+    }
+
+    /** 仅由成功移除本次登记的一方释放许可并通知等待者，避免时间轮与回包重复结算。 */
+    private void completeTimeout(final String correlationId, final PendingRequest pending) {
+        finish(pending);
+        timeoutCount.incrementAndGet();
+        pending.future().completeExceptionally(ZeroException.of(
+                RpcErrorCode.REQUEST_TIMEOUT,
+                "kafka rpc request timed out",
+                null));
+        observe(RpcTransportEventType.PENDING_TIMED_OUT, correlationId, pending,
+                RpcErrorCode.REQUEST_TIMEOUT, "kafka rpc request timed out");
     }
 
     private void finish(final PendingRequest pending) {
@@ -533,7 +556,7 @@ public final class KafkaRpcPendingRequests implements AutoCloseable {
     /**
      * pending 请求。
      *
-     * @param timeoutAt 超时时间。
+     * @param deadlineMillis 与时间轮和请求信封一致的绝对截止时间，单位为 epoch 毫秒。
      * @param traceId 链路追踪 ID。
      * @param serviceName 服务名。
      * @param methodName 方法名。
@@ -542,7 +565,7 @@ public final class KafkaRpcPendingRequests implements AutoCloseable {
      * @param timeoutTask 可取消的超时记录，支持与登记发布并发完成。
      */
     private record PendingRequest(
-            Instant timeoutAt,
+            long deadlineMillis,
             String traceId,
             String serviceName,
             String methodName,

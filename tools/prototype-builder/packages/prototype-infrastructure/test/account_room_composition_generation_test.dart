@@ -6,6 +6,7 @@ import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 BlueprintDocument baseBlueprint() => const AccountAccessRequirementUseCase()
     .addTo(const RoomLifecycleRequirementUseCase().addTo(BlueprintDocument(
@@ -343,7 +344,9 @@ void expectQualityFiles(Map<String, String> files, [Set<String>? ownedPaths]) {
       files[
           'src/test/java/group/zn/zero/prototype/CompositionProcessProbe.java'],
       contains('COMPOSITION_STOPPED'));
-  expect(pom, contains('<profiles><profile><id>quality</id>'));
+  final profiles = XmlDocument.parse(pom).rootElement.getElement('profiles')!;
+  expect(profiles.findElements('profile').single.getElement('id')?.innerText,
+      'quality');
   expect(pom, isNot(contains('<include>group.zn.zero.prototype.*</include>')));
   expect(pom, isNot(contains('file://')));
   if (ownedPaths != null) {

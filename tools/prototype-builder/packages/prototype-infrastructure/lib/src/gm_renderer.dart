@@ -7,6 +7,7 @@ import 'gm_capability_java.dart';
 import 'gm_application_java.dart';
 import 'gm_main_java.dart';
 import 'gm_test_java.dart';
+import 'repository_pom.dart';
 import 'repository_source_snapshot.dart';
 import 'runtime_design_files.dart';
 
@@ -94,15 +95,10 @@ class GmMaintenanceProjectRenderer implements ProjectRendererPort {
     final roots = snapshot.modules
         .map((m) => '<source>vendor/${m.id}/src/main/java</source>')
         .join();
-    final dependencies = <String>{
-      for (final m in snapshot.modules)
-        for (final d in m.externalDependencies)
-          '<dependency><groupId>${d.group}</groupId><artifactId>${d.artifact}</artifactId><version>${d.version}</version></dependency>'
-    }.join();
-    return '''<project xmlns="http://maven.apache.org/POM/4.0.0">
+    final pom = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion><groupId>group.zn.zero.prototype</groupId><artifactId>gm-maintenance-local</artifactId><version>0.1.0-SNAPSHOT</version>
   <properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
-  <dependencies>$dependencies<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency></dependencies>
+  <dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency></dependencies>
   <build><plugins>
     <plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version><executions><execution><id>vendor</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals><configuration><sources>$roots</sources></configuration></execution></executions></plugin>
     <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version></plugin>
@@ -111,6 +107,7 @@ class GmMaintenanceProjectRenderer implements ProjectRendererPort {
   </plugins></build>
 </project>
 ''';
+    return withRepositoryDependencies(pom, snapshot);
   }
 }
 

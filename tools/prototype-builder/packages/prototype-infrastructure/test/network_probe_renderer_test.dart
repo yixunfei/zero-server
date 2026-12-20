@@ -5,6 +5,7 @@ import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 void main() {
   test(
@@ -80,10 +81,14 @@ void main() {
             contains('RandomNumberGenerator'));
         expect(files['tools/init-probe-security.ps1'],
             contains('SetAccessRuleProtection'));
+        final kcp = XmlDocument.parse(files['pom.xml']!)
+            .findAllElements('dependency')
+            .singleWhere(
+                (d) => d.getElement('artifactId')?.innerText == 'kcp-base');
         expect(
-            files['pom.xml'],
-            contains(
-                '<groupId>org.jctools</groupId><artifactId>*</artifactId>'));
+            kcp.findAllElements('exclusion').map((e) =>
+                "${e.getElement('groupId')!.innerText}:${e.getElement('artifactId')!.innerText}"),
+            unorderedEquals(['io.netty:*', 'org.slf4j:*', 'org.jctools:*']));
         expect(report['kcp']['secretEnvironmentNames'],
             contains('ZERO_PROBE_TOKEN_FILE'));
         expect(report['kcp']['protection'], 'ChaCha20-Poly1305');

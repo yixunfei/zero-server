@@ -6,6 +6,7 @@ import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 void main() {
   _provenanceTest();
@@ -54,10 +55,12 @@ void _provenanceTest() {
           'zero-runtime',
           'zero-runtime-bootstrap'
         ]));
-    expect(
-        files['pom.xml'],
-        contains(
-            '<artifactId>commons-csv</artifactId><version>1.14.1</version>'));
+    final csv = XmlDocument.parse(files['pom.xml']!)
+        .findAllElements('dependency')
+        .singleWhere(
+            (d) => d.getElement('artifactId')?.innerText == 'commons-csv');
+    expect(csv.getElement('groupId')?.innerText, 'org.apache.commons');
+    expect(csv.getElement('version')?.innerText, '1.14.1');
     expect(files.keys.any((p) => p.contains('vendor/zero-rpc')), isFalse);
     const path = 'src/main/java/group/zn/zero/prototype/config';
     expect(

@@ -1,5 +1,6 @@
 package group.zn.zero.player;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,6 +20,31 @@ import org.junit.jupiter.api.Test;
 
 /** 异步数据读取后的调度失败必须完成玩家请求，不能丢入无人观察的阶段。 @author zn */
 class PlayerDispatchFailureTest {
+    /** 第三个注册失败时，第二个注销也失败，仍须继续注销第一个并保留两个原因。 */
+    @Test void registrationFailureRollsBackEveryAcquiredHandler() {
+        var registration = new IllegalStateException("register");
+        var cleanup = new IllegalStateException("close");
+        var released = new java.util.ArrayList<Integer>();
+        var scheduler = new ActorScheduler() {
+            private int count;
+            @Override public ActorSubscription register(final Class<?> type, final ActorHandler handler) {
+                int index = ++count;
+                if (index == 3) throw registration;
+                return () -> {
+                    released.add(index);
+                    if (index == 2) throw cleanup;
+                };
+            }
+            @Override public CompletionStage<Void> dispatch(final ActorMessage message) {
+                throw new AssertionError("unexpected dispatch");
+            }
+        };
+        var failure = assertThrows(IllegalStateException.class, () -> service(scheduler, Runnable::run));
+        assertSame(registration, failure);
+        assertEquals(java.util.List.of(2, 1), released);
+        assertEquals(java.util.List.of(cleanup), java.util.List.of(failure.getSuppressed()));
+    }
+
     /** Actor 提交严重失败不能使登录或加载请求永久挂起。 */
     @Test void actorDispatchErrorCompletesLoginAndLoadRequests() {
         var failure = new AssertionError("actor executor unavailable");

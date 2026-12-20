@@ -7,7 +7,7 @@ const rpcQueryRepositoryModules = [
   foundationLog,
   RepositoryModule('zero-core', []),
   RepositoryModule('zero-actor', ['zero-core']),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-security', ['zero-core']),
   ...kafkaRpcRepositoryModules,
   RepositoryModule('zero-runtime', ['zero-core']),

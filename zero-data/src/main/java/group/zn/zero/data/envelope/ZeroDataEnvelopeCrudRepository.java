@@ -276,8 +276,18 @@ public final class ZeroDataEnvelopeCrudRepository<ID, T extends VersionedEntity<
                     "assign and retain the entity id before save using codec.prepareForSave", null);
         }
         long expectedVersion = current.version();
-        T persisted = entityCodec.withVersion(current, expectedVersion + 1L);
-        return new ZeroDataEnvelopeStore.ConditionalWrite(entityCodec.encode(persisted), expectedVersion);
+        ID originalId = entityCodec.idOf(current);
+        long nextVersion = expectedVersion + 1L;
+        T persisted = entityCodec.withVersion(current, nextVersion);
+        if (persisted == null || persisted.version() != nextVersion) {
+            throw ZeroException.of(DataErrorCode.INVALID_ENTITY, "withVersion must set the requested version", null);
+        }
+        ZeroDataEnvelope envelope = entityCodec.encode(persisted);
+        // 组合键可以由字段派生，两个等价的键对象也可能没有实现 equals，按实际存储键核对。
+        if (originalId != persisted.id() && !envelope.id().equals(entityCodec.encodeId(originalId))) {
+            throw ZeroException.of(DataErrorCode.INVALID_ENTITY, "withVersion must preserve the storage id", null);
+        }
+        return new ZeroDataEnvelopeStore.ConditionalWrite(envelope, expectedVersion);
     }
 
     /** 在调用者执行域编码 ID，避免异步读取可变复合键。 */

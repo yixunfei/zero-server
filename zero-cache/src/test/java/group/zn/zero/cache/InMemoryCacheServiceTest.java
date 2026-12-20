@@ -21,6 +21,28 @@ import org.junit.jupiter.api.Test;
  */
 class InMemoryCacheServiceTest {
 
+    /** 首次查不到条目后，若原加载已经回填并退出单飞组，准入时应复用刚写好的值。 */
+    @Test
+    void completedLoadBetweenMissAndAdmissionDoesNotStartAnotherLoad() {
+        var cache = new InMemoryCacheService<Object, String>();
+        var source = new CompletableFuture<Optional<String>>();
+        var lookups = new AtomicInteger();
+        // 只在第二次请求的条目查找与单飞表查找之间完成原加载，不依赖线程调度。
+        Object key = new Object() {
+            @Override public int hashCode() {
+                if (lookups.decrementAndGet() == 0) source.complete(Optional.of("first"));
+                return 37;
+            }
+        };
+        var first = cache.getOrLoad(key, ignored -> source);
+        lookups.set(2);
+        var second = cache.getOrLoad(key, ignored -> CompletableFuture.completedFuture(Optional.of("duplicate")));
+
+        assertEquals(Optional.of("first"), second.toCompletableFuture().join());
+        assertEquals(Optional.of("first"), first.toCompletableFuture().join());
+        assertEquals(1, cache.statistics().loadCount());
+    }
+
     /** 并发写入越过容量边界后恰好保留上限条目，更新条目排在写入顺序末端。 */
     @Test
     void concurrentWritersMaintainExactCapacity() throws Exception {

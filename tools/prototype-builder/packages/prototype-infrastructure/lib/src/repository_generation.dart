@@ -353,7 +353,7 @@ class RepositoryGenerationService {
         foundationMonitor,
         foundationLog,
         foundationConfig,
-        RepositoryModule('zero-protocol', ['zero-core']),
+        protocolRepositoryModule,
         ...networkRuntimeRepositoryModules,
       ]).load(source,
           selected: ['zero-net', 'zero-hot-update', 'zero-runtime-bootstrap']);
@@ -361,7 +361,7 @@ class RepositoryGenerationService {
     if (usesNetworkMonitor(blueprint)) {
       return const RepositorySourceLoader(modules: [
         foundationCore,
-        RepositoryModule('zero-protocol', ['zero-core']),
+        protocolRepositoryModule,
         ...networkRuntimeRepositoryModules,
         foundationMonitor,
       ]).load(source,

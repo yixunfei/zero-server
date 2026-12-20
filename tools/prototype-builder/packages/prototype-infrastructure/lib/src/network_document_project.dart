@@ -38,9 +38,9 @@ GeneratedProject renderNetworkDocumentProject({
     file(
         'pom.xml',
         withGeneratedQualityProfile(networkProjectPom(snapshot,
-                hasHandler: true, artifactId: artifactId)
-            .replaceFirst(
-                '</dependencies>', '$loggingDependencies</dependencies>'))),
+            hasHandler: true,
+            artifactId: artifactId,
+            applicationDependencies: loggingDependencies))),
     dataFiles.first,
     file('README.md', '$readme\n$runtimeDesignReadme'),
     ...networkHandlerFiles(transports, (p, c) => file(p, c),

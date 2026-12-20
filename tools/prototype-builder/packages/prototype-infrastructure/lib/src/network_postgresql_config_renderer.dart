@@ -39,10 +39,9 @@ class NetworkPostgresqlConfigProjectRenderer implements ProjectRendererPort {
       file(
           'pom.xml',
           withGeneratedQualityProfile(networkProjectPom(snapshot,
-                  hasHandler: true,
-                  artifactId: 'network-handler-postgresql-config')
-              .replaceFirst('</dependencies>',
-                  '$postgresqlLoggingDependencies</dependencies>'))),
+              hasHandler: true,
+              artifactId: 'network-handler-postgresql-config',
+              applicationDependencies: postgresqlLoggingDependencies))),
       dataFiles.first,
       file('README.md', '$networkPostgresqlConfigReadme\n$runtimeDesignReadme'),
       ...networkHandlerFiles(resolved.transports, (p, c) => file(p, c),

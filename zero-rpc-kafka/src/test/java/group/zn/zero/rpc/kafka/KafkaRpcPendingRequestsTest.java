@@ -31,6 +31,56 @@ class KafkaRpcPendingRequestsTest {
     /** 测试拥有计时器，Adapter 仅拥有任务。 */
     @org.junit.jupiter.api.extension.RegisterExtension
     private final KafkaTestTimer timer = new KafkaTestTimer();
+
+    /** 旧请求的迟到响应不应占用另一条调用链复用的关联 ID。 */
+    @Test void responseMustMatchTheNewTraceAfterCorrelationIdReuse() {
+        try (var pending = new KafkaRpcPendingRequests(1, timer.executor())) {
+            var previous = new RpcRequest("same", "reply", "service", "method", "previous",
+                    Instant.now().plusSeconds(30), RpcMode.REQUEST_RESPONSE, new byte[0]);
+            pending.register(previous).cancel(false);
+            var current = pending.register(request("same", 30_000));
+
+            assertFalse(pending.complete(new RpcResponse("same", "previous", SystemErrorCode.OK, new byte[0])));
+            assertFalse(current.isDone());
+            assertEquals(1, pending.size());
+            assertTrue(pending.complete(response("same")));
+            assertEquals("trace", current.join().traceId());
+            assertEquals(1, pending.completedCount());
+        }
+    }
+
+    /** 时间轮尚未扫描时，回包路径也要遵守原截止时间，且只结算一次。 */
+    @Test void lateResponseCannotWinBeforeTheNextWheelTick() {
+        var events = new CopyOnWriteArrayList<RpcTransportEvent>();
+        try (var pending = new KafkaRpcPendingRequests(1, Duration.ofHours(1), 8, events::add, "kafka", timer.executor())) {
+            var request = request("late", 100);
+            var future = pending.register(request);
+            assertFalse(future.isDone());
+            waitUntil(() -> !request.timeoutAt().isAfter(Instant.now()));
+
+            assertFalse(pending.complete(response("late")));
+            assertTrue(future.isCompletedExceptionally());
+            var failure = assertThrows(CompletionException.class, future::join);
+            assertEquals(RpcErrorCode.REQUEST_TIMEOUT, assertInstanceOf(ZeroException.class, failure.getCause()).errorCode());
+            assertEquals(RpcTransportEventType.PENDING_TIMED_OUT, events.getLast().type());
+            assertEquals(1, pending.timeoutCount());
+            assertEquals(0, pending.completedCount());
+            assertFalse(pending.register(request("next", 30_000)).isDone());
+        }
+    }
+
+    /** 线格式使用 epoch 毫秒，超出范围的截止时间不能占住唯一的许可。 */
+    @Test void unrepresentableDeadlineCannotLeakPermit() {
+        try (var pending = new KafkaRpcPendingRequests(1, timer.executor())) {
+            var future = pending.register(request("overflow", Long.MAX_VALUE));
+            assertTrue(future.isCompletedExceptionally());
+            var failure = assertThrows(CompletionException.class, future::join);
+            assertEquals(RpcErrorCode.INVALID_REQUEST, assertInstanceOf(ZeroException.class, failure.getCause()).errorCode());
+            assertEquals(0, pending.size());
+            assertFalse(pending.register(request("next", 30_000)).isDone());
+        }
+    }
+
     /** 取消立即释放容量，迟到发送失败不能删除复用 ID 的新登记。 */
     @Test void cancellationAndSendFailureAreRegistrationScoped() {
         try (KafkaRpcPendingRequests pending = new KafkaRpcPendingRequests(1, Duration.ofMillis(5), 8, timer.executor())) {

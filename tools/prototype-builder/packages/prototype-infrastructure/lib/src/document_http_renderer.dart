@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
+import 'package:xml/xml.dart';
 
 import 'document_http_templates.dart';
 import 'document_http_lifecycle_test.dart';
@@ -119,16 +120,33 @@ class DocumentHttpProjectRenderer implements ProjectRendererPort {
   String _json(Object value) =>
       const JsonEncoder.withIndent('  ').convert(value);
 
-  // JSON/PostgreSQL/Redis 输出原本没有 JUnit；Mongo 已有，避免重复贡献。
+  // 只补齐 HTTP 生命周期测试所需的直接依赖与构建插件，保留存储配方已声明的版本。
   String _withLifecycleTests(String pom) {
-    if (!pom.contains('<artifactId>junit-jupiter</artifactId>')) {
-      pom = pom.replaceFirst('</dependencies>',
-          '<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency></dependencies>');
+    final document = XmlDocument.parse(pom);
+    final root = document.rootElement;
+    final dependencies = root.getElement('dependencies');
+    final plugins = root.getElement('build')?.getElement('plugins');
+    if (dependencies == null || plugins == null) {
+      throw const ProjectGenerationException('存储配方缺少应用依赖或构建插件入口。');
     }
-    if (!pom.contains('<artifactId>maven-surefire-plugin</artifactId>')) {
-      pom = pom.replaceFirst('</plugins>',
-          '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins>');
+    bool contains(XmlElement parent, String element, String group, String id) =>
+        parent.findElements(element).any((item) =>
+            item.getElement('groupId')?.innerText.trim() == group &&
+            item.getElement('artifactId')?.innerText.trim() == id);
+    if (!contains(
+        dependencies, 'dependency', 'org.junit.jupiter', 'junit-jupiter')) {
+      dependencies.children.add(XmlDocument.parse(
+              '<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>')
+          .rootElement
+          .copy());
     }
-    return pom;
+    if (!contains(plugins, 'plugin', 'org.apache.maven.plugins',
+        'maven-surefire-plugin')) {
+      plugins.children.add(XmlDocument.parse(
+              '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin>')
+          .rootElement
+          .copy());
+    }
+    return document.toXmlString(pretty: true, indent: '  ') + '\n';
   }
 }

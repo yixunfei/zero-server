@@ -5,6 +5,7 @@ import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
 import 'repository_room_template.dart';
+import 'repository_pom.dart';
 import 'repository_source_snapshot.dart';
 
 /// 将经过审查的协议/身份配方与真实仓库房间实现组合；不执行文件 IO。
@@ -112,21 +113,8 @@ class RepositoryProjectRenderer implements ProjectRendererPort {
           <configuration><sources>$sources</sources></configuration>
         </execution></executions>
       </plugin>''';
-      if (!file.contents.contains('</plugins>'))
-        throw const ProjectGenerationException('配方缺少构建插件入口。');
-      var pom =
-          file.contents.replaceFirst('</plugins>', '$plugin\n    </plugins>');
-      if (snapshot.externalDependencies.isNotEmpty) {
-        final dependencies = snapshot.externalDependencies
-            .map((item) =>
-                '<dependency><groupId>${item.group}</groupId><artifactId>${item.artifact}</artifactId>'
-                '<version>${item.version}</version></dependency>')
-            .join('\n');
-        // 最后一个 dependencies 属于应用，前面的 dependencyManagement 仍保留。
-        final index = pom.lastIndexOf('</dependencies>');
-        if (index < 0) throw const ProjectGenerationException('配方缺少应用依赖入口。');
-        pom = pom.replaceRange(index, index, '$dependencies\n');
-      }
+      final pom = withRepositoryDependencies(file.contents, snapshot,
+          vendorPlugin: plugin);
       return _file(file.path, pom, 'repository.build', requirementRefs);
     }
     if (file.path.endsWith('/Room.java')) {

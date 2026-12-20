@@ -13,7 +13,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** 脚手架 ownership 三路比较与事务恢复 focused tests。 */
+/** 验证脚手架升级的归属判断、三路比较与事务恢复。 */
 class ScaffoldUpgradeServiceTest {
 
     @TempDir
@@ -72,6 +72,78 @@ class ScaffoldUpgradeServiceTest {
         assertTrue(Files.isRegularFile(project.resolve(
                 "src/main/java/group/zn/sample/game/SampleGameApplicationServer.java")));
         assertTrue(service.plan(expanded).changes().isEmpty());
+        service.rollback(project);
+        assertFalse(Files.exists(project.resolve(
+                "src/main/java/group/zn/sample/game/SampleGameApplicationServer.java")));
+        assertTrue(service.plan(request(project)).changes().isEmpty());
+    }
+
+    @Test
+    void rejectsEmptyUnknownOrIncompleteOwnershipBeforeAdoption() throws Exception {
+        Path project = generate("invalid");
+        Path file = project.resolve(ScaffoldOwnershipManifest.PATH);
+        String original = Files.readString(file);
+        var service = new ScaffoldUpgradeService();
+        for (String invalid : List.of(
+                "{\"ownershipSchemaVersion\":1,\"files\":[\n]}",
+                original.replace("\"ownershipSchemaVersion\": 1", "\"ownershipSchemaVersion\": 2"),
+                original.replace("\"path\": \"pom.xml\"", "\"path\": \".zero/scaffold/LATEST\""),
+                original.replace("\"path\": \"pom.xml\"", "\"path\": \"src//pom.xml\""),
+                original.replace("\"files\": [", "\"files\": [\n    {\"owner\": \"user\"},"),
+                original.replace("\"files\": [", "\"files\": [], \"files\": ["))) {
+            Files.writeString(file, invalid);
+            assertTrue(service.plan(request(project)).requiresMigration());
+            assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.migrate(project));
+            assertEquals(invalid, Files.readString(file));
+        }
+    }
+
+    @Test
+    void neverTakesOverAUserOwnedTemplatePath() throws Exception {
+        Path project = generate("user-owned");
+        Path file = project.resolve(ScaffoldOwnershipManifest.PATH);
+        String changed = Files.readString(file).replace(
+                "\"path\": \"pom.xml\", \"owner\": \"generated\"",
+                "\"path\": \"pom.xml\", \"owner\": \"user\"");
+        Files.writeString(file, changed);
+        var service = new ScaffoldUpgradeService();
+        assertEquals(List.of("pom.xml"), service.plan(request(project)).conflicts());
+        assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.apply(request(project)));
+        assertEquals(changed, Files.readString(file));
+    }
+
+    @Test
+    void userExtensionKeepsItsOwnershipAndUncommittedEditsOnUpgrade() throws Exception {
+        Path project = generate("user-extension");
+        Path file = project.resolve(ScaffoldOwnershipManifest.PATH);
+        var manifest = ScaffoldOwnershipManifest.read(project).orElseThrow();
+        var entries = new java.util.ArrayList<>(manifest.files().values());
+        var extension = new ScaffoldOwnershipManifest.OwnedFile(
+                "Business.java", "user", "manual", ScaffoldOwnershipManifest.hashContent("// original"));
+        entries.add(extension);
+        Files.writeString(file, manifest.migrated(entries));
+        Files.writeString(project.resolve("Business.java"), "// edited");
+
+        var service = new ScaffoldUpgradeService();
+        service.apply(request(project));
+        assertEquals(extension, ScaffoldOwnershipManifest.read(project).orElseThrow().files().get("Business.java"));
+        assertEquals("// edited", Files.readString(project.resolve("Business.java")));
+        assertTrue(service.plan(request(project)).changes().isEmpty());
+    }
+
+    @Test
+    void unknownFileWithIdenticalBytesStillBelongsToTheUser() throws Exception {
+        Path project = generate("reserved");
+        String path = "src/main/java/group/zn/sample/game/SampleGameApplicationServer.java";
+        var expanded = new ProjectScaffoldRequest("sample-game", "group.zn.sample.game", project,
+                "0.1.0-SNAPSHOT", ScaffoldCatalog.standard().require("local"),
+                Path.of("../templates"), "", List.of("net"), false);
+        var service = new ScaffoldUpgradeService();
+        String planned = service.plan(expanded).rendered().get(path);
+        Files.writeString(project.resolve(path), planned);
+        assertEquals(List.of(path), service.plan(expanded).conflicts());
+        assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.apply(expanded));
+        assertEquals(planned, Files.readString(project.resolve(path)));
     }
 
     @Test
@@ -79,8 +151,7 @@ class ScaffoldUpgradeServiceTest {
         Path project = generate("migration");
         Path manifest = project.resolve("zero-scaffold.json");
         String original = Files.readString(manifest, StandardCharsets.UTF_8);
-        String legacy = original.replace("\"ownershipSchemaVersion\": 1", "\"schemaVersion\": 1")
-                .replace(", \"ownershipSchemaVersion\": 1", "");
+        String legacy = original.replace("\"ownershipSchemaVersion\": 1,", "");
         Files.writeString(manifest, legacy, StandardCharsets.UTF_8);
         String application = Files.readString(
                 project.resolve("src/main/java/group/zn/sample/game/SampleGameApplication.java"), StandardCharsets.UTF_8);
@@ -95,6 +166,9 @@ class ScaffoldUpgradeServiceTest {
         String migrated = service.migrate(project);
 
         assertTrue(migrated.contains("\"ownershipSchemaVersion\": 1"));
+        assertTrue(migrated.contains("\"catalogId\""));
+        assertTrue(migrated.contains("\"projectName\": \"sample-game\""));
+        assertFalse(service.plan(request(project)).requiresMigration());
         assertEquals(application, Files.readString(
                 project.resolve("src/main/java/group/zn/sample/game/SampleGameApplication.java"), StandardCharsets.UTF_8));
     }

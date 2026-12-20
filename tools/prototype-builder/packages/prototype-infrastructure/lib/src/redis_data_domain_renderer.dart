@@ -4,12 +4,14 @@ import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
+import 'generated_diagnostic_logging.dart';
+import 'repository_pom.dart';
 import 'repository_source_snapshot.dart';
 import 'json_document_acceptance_java.dart';
 import 'data_domain_design_files.dart';
 import 'redis_data_domain_verification.dart';
 
-/// Renders the reviewed Redis-backed JSON CRUD provider.
+/// 按已审查的 Redis 数据域生成 JSON CRUD 工程，驱动日志由应用提供绑定。
 class RedisDataDomainProjectRenderer implements ProjectRendererPort {
   final RepositorySourceSnapshot snapshot;
 
@@ -25,6 +27,8 @@ class RedisDataDomainProjectRenderer implements ProjectRendererPort {
     final refs = dataPlan.bindings.map((item) => item.dataDomainRef).toList();
     final files = <GeneratedProjectFile>[
       _file('pom.xml', _pom(snapshot), 'redis-json-data-domain.build', refs),
+      _file('src/main/resources/simplelogger.properties',
+          diagnosticLoggingProperties, 'redis-json-data-domain.logging', refs),
       _file(
           'README.md',
           '${_readme(dataPlan)}\n${persistentDataAcceptanceReadme('RedisJsonDocumentService')}\n$dataDomainDesignReadme',
@@ -58,6 +62,8 @@ class RedisDataDomainProjectRenderer implements ProjectRendererPort {
             'modules': snapshot.modules.map((item) => item.id).toList(),
             'api': ['create', 'read', 'update', 'delete'],
             'storage': 'redis-envelope',
+            'runtimeDependencies': diagnosticLoggingDependencies,
+            'diagnosticLogging': diagnosticLoggingManifest,
             'versioning': 'compare-and-set',
             'idempotency': 'operationId-last-write-replay',
             'tombstones': 'persistent-no-ttl',
@@ -118,19 +124,16 @@ class RedisDataDomainProjectRenderer implements ProjectRendererPort {
     final roots = source.modules
         .map((item) => '<source>vendor/${item.id}/src/main/java</source>')
         .join();
-    final dependencies = source.externalDependencies
-        .map((item) => '<dependency><groupId>${item.group}</groupId>'
-            '<artifactId>${item.artifact}</artifactId><version>${item.version}</version></dependency>')
-        .join();
-    return '''<project xmlns="http://maven.apache.org/POM/4.0.0">
+    final pom = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>group.zn.zero.prototype</groupId><artifactId>redis-json-data-domain</artifactId><version>0.1.0-SNAPSHOT</version>
   <properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
-  <dependencies>$dependencies</dependencies>
+  <dependencies></dependencies>
   <build><plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version>
     <executions><execution><id>repository-sources</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals><configuration><sources>$roots</sources></configuration></execution></executions>
   </plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version></plugin></plugins></build>
 </project>''';
+    return withDiagnosticLogging(withRepositoryDependencies(pom, source));
   }
 
   String _serviceSource(DataDomainGenerationPlan plan) {
@@ -153,7 +156,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import redis.clients.jedis.RedisClient;
 
-/** Generated Redis JSON CRUD boundary; authentication belongs to the selected edge service. */
+/** Redis 文档读写入口。进程内调用方负责校验身份，选用 HTTP 时由接入层完成认证。 */
 public final class RedisJsonDocumentService implements AutoCloseable {
     /** 由本服务拥有并在 close 时释放的 Redis client。 */
     private final RedisClient client;
@@ -192,6 +195,8 @@ $registrations
       'The provider stores strict JSON CRUD envelopes in Redis with CAS, last-write operationId replay and persistent tombstones. '
       'Set ZERO_REDIS_URI before running the example. Missing configuration fails startup; no local default is used. '
       'The URI is read at runtime and is never written to generated configuration.\n\n'
+      'Jedis diagnostics use SLF4J Simple $diagnosticLoggingVersion on stderr. '
+      'Adjust src/main/resources/simplelogger.properties to change the log level.\n\n'
       'Use Java 21. Build: `mvn -B -ntp verify`. Resolve the runtime classpath with '
       '`mvn -B -ntp dependency:build-classpath "-Dmdep.outputFile=target/classpath.txt"`.\n'
       'PowerShell: `& "\$env:JAVA_HOME/bin/java.exe" -cp "target/classes;\$(Get-Content -Raw target/classpath.txt)" '

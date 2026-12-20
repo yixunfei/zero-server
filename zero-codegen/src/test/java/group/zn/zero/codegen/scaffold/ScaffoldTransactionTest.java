@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** 脚手架 staging 中断与 rollback focused tests。 */
+/** 验证升级在提交中断后能恢复原文件，并且不误删后续编辑。 */
 class ScaffoldTransactionTest {
 
     @TempDir
@@ -34,19 +34,29 @@ class ScaffoldTransactionTest {
         });
         var request = request(project, "0.1.0-updated");
 
-        try {
-            service.apply(request);
-        } catch (IOException expected) {
-            // 故障注入验证事务必须保留恢复材料。
-        }
-
-        Path transactions = project.resolve(".zero/scaffold/transactions");
-        Path transaction = Files.list(transactions).findFirst().orElseThrow();
+        String original = Files.readString(project.resolve("zero-scaffold.json"));
+        assertThrows(IOException.class, () -> service.apply(request));
+        String id = Files.readString(project.resolve(".zero/scaffold/LATEST")).trim();
+        Path transaction = project.resolve(".zero/scaffold/transactions").resolve(id);
         assertEquals("RECOVERY_REQUIRED", Files.readString(transaction.resolve("state"), StandardCharsets.UTF_8).trim());
-        String id = transaction.getFileName().toString();
-        Files.writeString(project.resolve(".zero/scaffold/LATEST"), id + "\n", StandardCharsets.UTF_8);
         service.rollback(project);
+        assertEquals(original, Files.readString(project.resolve("zero-scaffold.json")));
+        assertTrue(service.plan(request(project, "0.1.0-SNAPSHOT")).changes().isEmpty());
         assertEquals(before, Files.readString(application, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void rollbackPreflightsUserChangesBeforeRestoringAnything() throws Exception {
+        Path project = generate("edited-after");
+        var service = new ScaffoldUpgradeService();
+        var transaction = service.apply(request(project, "0.1.0-updated"));
+        Path manifest = project.resolve("zero-scaffold.json");
+        String updatedPom = Files.readString(project.resolve("pom.xml"));
+        Files.writeString(manifest, "manual edit");
+        assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.rollback(project));
+        assertEquals("manual edit", Files.readString(manifest));
+        assertEquals(updatedPom, Files.readString(project.resolve("pom.xml")));
+        assertEquals("COMMITTED", Files.readString(transaction.directory().resolve("state")).trim());
     }
 
     @Test
@@ -71,32 +81,53 @@ class ScaffoldTransactionTest {
     }
 
     @Test
-    void rollbackRemovesNewFileCreatedDuringPartialCommit() throws Exception {
+    void abortRemovesNewFileCreatedDuringPartialCommit() throws Exception {
         Path project = generate("new-file");
-        Path application = project.resolve("src/main/java/group/zn/sample/game/SampleGameApplication.java");
-        AtomicInteger calls = new AtomicInteger();
+        Path added = project.resolve("src/main/java/group/zn/sample/game/SampleGameApplicationServer.java");
+        Path extension = Files.writeString(added.resolveSibling("Business.java"), "// extension");
         ScaffoldUpgradeService service = new ScaffoldUpgradeService((source, destination) -> {
-            if (calls.incrementAndGet() == 2) {
-                throw new IOException("injected replacement failure");
-            }
-            Files.createDirectories(destination.getParent());
             Files.move(source, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if (destination.equals(added)) throw new IOException("failed after installing new file");
         });
-        var request = request(project, "0.1.0-updated");
-        try {
-            service.apply(request);
-        } catch (IOException expected) {
-            // expected recovery state
-        }
-        Path transactions = project.resolve(".zero/scaffold/transactions");
-        Path transaction = Files.list(transactions).findFirst().orElseThrow();
-        Path after = transaction.resolve("after");
-        Path newFile = after.resolve("src/main/java/group/zn/sample/game/NewGenerated.java");
-        Files.createDirectories(newFile.getParent());
-        Files.writeString(newFile, "new", StandardCharsets.UTF_8);
-        Files.writeString(project.resolve(".zero/scaffold/LATEST"), transaction.getFileName() + "\n", StandardCharsets.UTF_8);
+        var expanded = new ProjectScaffoldRequest("sample-game", "group.zn.sample.game", project,
+                "0.1.0-SNAPSHOT", ScaffoldCatalog.standard().require("local"),
+                Path.of("../templates"), "", List.of("net"), false);
+        assertThrows(IOException.class, () -> service.apply(expanded));
+        assertTrue(Files.isRegularFile(added));
+        assertEquals("SCAFFOLD-RECOVERY-REQUIRED", assertThrows(
+                ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.apply(expanded)).code());
+        service.abort(project);
+        assertTrue(Files.notExists(added));
+        assertEquals("// extension", Files.readString(extension));
+        assertTrue(service.plan(request(project, "0.1.0-SNAPSHOT")).changes().isEmpty());
+    }
+
+    @Test
+    void missingOriginalCannotTurnAnUpdateIntoADeletion() throws Exception {
+        Path project = generate("damaged");
+        var service = new ScaffoldUpgradeService();
+        var transaction = service.apply(request(project, "0.1.0-updated"));
+        String updated = Files.readString(project.resolve("pom.xml"));
+        Files.delete(transaction.directory().resolve("before/pom.xml"));
+        assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.rollback(project));
+        assertEquals(updated, Files.readString(project.resolve("pom.xml")));
+    }
+
+    @Test
+    void legacyTransactionWithConsumedStagingStillChecksUserEdits() throws Exception {
+        Path project = generate("consumed");
+        var service = new ScaffoldUpgradeService();
+        String original = Files.readString(project.resolve("pom.xml"));
+        var transaction = service.apply(request(project, "0.1.0-updated"));
+        for (String path : transaction.paths()) Files.delete(transaction.directory().resolve("after").resolve(path));
+        Path pom = project.resolve("pom.xml");
+        String updated = Files.readString(pom);
+        Files.writeString(pom, "user edit");
+        assertThrows(ScaffoldUpgradeService.ScaffoldUpgradeException.class, () -> service.rollback(project));
+        assertEquals("user edit", Files.readString(pom));
+        Files.writeString(pom, updated);
         service.rollback(project);
-        assertTrue(!Files.exists(project.resolve("src/main/java/group/zn/sample/game/NewGenerated.java")));
+        assertEquals(original, Files.readString(pom));
     }
 
     @Test

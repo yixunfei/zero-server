@@ -15,8 +15,15 @@ import java.util.stream.Collectors;
 /**
  * 本地内存服务发现实现。
  *
- * <p>用于本地开发和测试，不依赖 Nacos。该实现按同一套 `ServiceDiscovery` API 暴露服务注册、
- * 查询、健康状态更新和最终实例快照订阅能力，适合项目体量较小时作为最小服务发现策略。
+ * <p>用于本地开发和测试，不依赖 Nacos。只需按需查询时，直接调用 {@link #lookup(ServiceQuery)}。
+ * 需要跟踪变动时，可按服务、分组和集群订阅。以下示例在注册表启动后只观察健康实例。
+ * <pre>{@code
+ * var query = ServiceQuery.of("query").withHealthyOnly(true);
+ * ServiceSubscription subscription = registry.subscribe(query, event -> refresh(event.instances()));
+ * }</pre>
+ * <p>订阅不会主动推送初始快照。回调在变更线程上同步执行，并发变更时可能并发调用，
+ * 因此示例中的 refresh 应线程安全且快速返回。使用结束时调用 {@code subscription.close()}。
+ * 停止注册表会取消这些订阅，重新启动后需要重新订阅。
  *
  * @author zn
  */
@@ -93,7 +100,7 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
     /**
      * 返回监听器失败快照。
      *
-     * @return 不可变、无序、可能为空、线程安全的失败列表。
+     * @return 按记录先后保留最近 256 次失败的不可变快照，可能为空。
      */
     public List<ZeroException> listenerFailures() {
         synchronized (listenerFailures) { return List.copyOf(listenerFailures); }
@@ -239,7 +246,7 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
      * @return 订阅句柄；不可为空；线程安全。
      */
     @Override
-    public ServiceSubscription subscribe(final ServiceQuery query, final ServiceDiscoveryListener listener) {
+    public synchronized ServiceSubscription subscribe(final ServiceQuery query, final ServiceDiscoveryListener listener) {
         ensureAvailable();
         LocalSubscription subscription = new LocalSubscription(
                 Objects.requireNonNull(query, "query"),
@@ -271,7 +278,11 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
      * 停止时清理订阅并标记不健康。
      */
     @Override
-    protected void doStop() {
+    protected synchronized void doStop() {
+        // 与订阅准入互斥。仅 clear 无法使变更线程已取得的迭代快照失效，不中断已进入的回调。
+        for (LocalSubscription subscription : subscriptions) {
+            subscription.closed.set(true);
+        }
         subscriptions.clear();
         healthy = false;
     }
@@ -301,13 +312,16 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
             final String serviceName,
             final String groupName,
             final List<String> clusters) {
-        ServiceQuery eventQuery = new ServiceQuery(serviceName, groupName, clusters, false, false);
-        ServiceEvent event = new ServiceEvent(type, serviceName, groupName, clusters, lookupInternal(eventQuery), Instant.now());
-        for (ServiceDiscoveryListener listener : listeners) {
-            notifyListener(listener, event);
+        // 按条件订阅有独立的过滤规则。没有全局监听器时，省去对整个服务实例表的额外扫描。
+        if (!listeners.isEmpty()) {
+            ServiceQuery eventQuery = new ServiceQuery(serviceName, groupName, clusters, false, false);
+            ServiceEvent event = new ServiceEvent(type, serviceName, groupName, clusters, lookupInternal(eventQuery), Instant.now());
+            for (ServiceDiscoveryListener listener : listeners) {
+                notifyListener(listener, event);
+            }
         }
         for (LocalSubscription subscription : subscriptions) {
-            subscription.notifyIfMatches(type, serviceName, groupName, clusters);
+            subscription.notifyIfMatches(serviceName, groupName, clusters);
         }
     }
 
@@ -361,25 +375,25 @@ public class InMemoryServiceDiscovery extends AbstractLifecycle implements Servi
         /**
          * 通知匹配的最终快照。
          *
-         * @param type 事件类型；不可为空。
          * @param serviceName 服务名称；不可为空。
          * @param groupName 服务分组；不可为空。
+         * @param clusters 本次变更涉及的集群，迁移时包含旧集群和新集群。
          */
-        private void notifyIfMatches(final ServiceEventType type, final String serviceName, final String groupName,
+        private void notifyIfMatches(final String serviceName, final String groupName,
                 final List<String> clusters) {
-            if (!query.clusters().isEmpty() && !clusters.isEmpty()
-                    && java.util.Collections.disjoint(query.clusters(), clusters)) return;
             if (closed.get() || !query.serviceName().equals(serviceName) || !query.groupName().equals(groupName)) {
                 return;
             }
+            if (!query.clusters().isEmpty() && !clusters.isEmpty()
+                    && java.util.Collections.disjoint(query.clusters(), clusters)) return;
             ServiceEvent event = new ServiceEvent(
-                    type == ServiceEventType.SNAPSHOT_CHANGED ? type : ServiceEventType.SNAPSHOT_CHANGED,
+                    ServiceEventType.SNAPSHOT_CHANGED,
                     query.serviceName(),
                     query.groupName(),
                     query.clusters(),
                     lookupInternal(query),
                     Instant.now());
-            notifyListener(listener, event);
+            if (!closed.get()) notifyListener(listener, event);
         }
 
         /**

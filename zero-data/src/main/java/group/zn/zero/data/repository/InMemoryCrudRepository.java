@@ -18,7 +18,9 @@ import java.util.concurrent.CompletionStage;
 /**
  * 本地内存仓库实现。
  *
- * <p>支持批量读写、乐观锁版本和分页查询，用于阶段 2C 的本地适配器与 smoke test。
+ * <p>适合单进程原型和测试。仓库同步保护索引，但不深拷贝实体。请使用不可变实体，
+ * 并让 {@code withVersion} 保留原主键和业务字段。例如更新记录时，先读取当前版本，
+ * 将它原样传给 {@code save}，由仓库递增版本。遇到版本冲突时，重读后按业务规则合并。
  *
  * @param <ID> 主键类型。
  * @param <T> 实体类型。
@@ -68,13 +70,19 @@ public final class InMemoryCrudRepository<ID, T extends VersionedEntity<ID>> imp
             throw ZeroException.of(DataErrorCode.VERSION_CONFLICT,
                     "version conflict for id=" + id + ", expected=" + expected + ", actual=" + current.version(), null);
         }
-        storage.put(id, castEntity(current.withVersion(expected + 1)));
+        long nextVersion = expected + 1;
+        T copy = castEntity(current.withVersion(nextVersion));
+        if (copy == null || copy.version() != nextVersion || !id.equals(copy.id())) {
+            throw ZeroException.of(DataErrorCode.INVALID_ENTITY,
+                    "withVersion must preserve id and set the requested version", null);
+        }
+        storage.put(id, copy);
     }
 
     /**
      * 查询所有对象。
      *
-     * @return 查询结果列表；不可为空；可能为空；线程安全。
+     * @return 按插入顺序返回不可变列表，可能没有条目，元素与仓库共享。
      */
     @Override
     public synchronized CompletionStage<List<T>> findAll() {
@@ -85,7 +93,7 @@ public final class InMemoryCrudRepository<ID, T extends VersionedEntity<ID>> imp
      * 根据 ID 列表批量查询。
      *
      * @param ids 对象 ID 列表；不可为空。
-     * @return 查询结果列表；不可为空；可能为空；线程安全。
+     * @return 按输入顺序返回不可变列表，保留重复项、跳过缺失项，元素与仓库共享。
      */
     @Override
     public synchronized CompletionStage<List<T>> findByIds(final Collection<ID> ids) {
@@ -170,20 +178,27 @@ public final class InMemoryCrudRepository<ID, T extends VersionedEntity<ID>> imp
     }
 
     /**
-     * 查询分页结果。
+     * 按插入顺序读取一页。每次查询独立取快照，翻页期间删除记录会改变后续偏移量。
      *
      * @param request 分页请求；不可为空。
-     * @return 分页结果；不可为空；线程安全。
+     * @return 页内列表不可变，元素与仓库共享。下一页游标为十进制偏移量，末页为 null。
      */
     @Override
     public synchronized CompletionStage<PageResult<T>> findPage(final PageRequest request) {
         PageRequest current = Objects.requireNonNull(request, "request");
-        List<T> values = new ArrayList<>(storage.values());
-        int fromIndex = Math.min(current.offset(), values.size());
-        int toIndex = (int) Math.min((long) values.size(), (long) current.offset() + current.limit());
-        List<T> items = values.subList(fromIndex, toIndex);
-        String nextCursor = toIndex < values.size() ? String.valueOf(toIndex) : null;
-        return CompletableFuture.completedFuture(new PageResult<>(items, nextCursor, values.size()));
+        int total = storage.size();
+        int offset = current.offset();
+        if (offset >= total) {
+            return CompletableFuture.completedFuture(new PageResult<>(List.of(), null, total));
+        }
+        // 先减再限幅，避免 offset + limit 溢出。只复制当前页，深分页仍需跳过前面的条目。
+        int count = Math.min(current.limit(), total - offset);
+        var values = storage.values().iterator();
+        for (int index = 0; index < offset; index++) values.next();
+        List<T> items = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) items.add(values.next());
+        String nextCursor = values.hasNext() ? String.valueOf(offset + count) : null;
+        return CompletableFuture.completedFuture(new PageResult<>(items, nextCursor, total));
     }
 
     /**

@@ -167,34 +167,57 @@ public final class LocalPlayerService implements PlayerService, AutoCloseable {
         this.playerRepository = Objects.requireNonNull(playerRepository, "playerRepository");
         this.playerCache = Objects.requireNonNull(playerCache, "playerCache");
         this.missingPlayerPolicy = Objects.requireNonNull(missingPlayerPolicy, "missingPlayerPolicy");
-        this.subscriptions = List.of(
-                scheduler.register(LoginCommand.class, ActorHandler.sync((context, message) -> loginSession((LoginCommand) message.payload()))),
-                scheduler.register(LogoutCommand.class, ActorHandler.sync((context, message) -> logoutSession((LogoutCommand) message.payload()))),
-                scheduler.register(LoadPlayerCommand.class, ActorHandler.sync((context, message) -> {
-                    LoadPlayerCommand command = (LoadPlayerCommand) message.payload();
-                    PlayerProfile profile = command.profile();
-                    if (profile.uid() != command.request().uid()) {
-                        throw group.zn.zero.core.error.ZeroException.of(
-                                group.zn.zero.data.error.DataErrorCode.INVALID_ENTITY, "player snapshot uid mismatch", null);
-                    }
-                    PlayerProfile existing = players.get(profile.uid());
-                    PlayerProfile selected = existing != null && existing.version() >= profile.version() ? existing : profile;
-                    players.put(profile.uid(), selected);
-                    command.result().complete(selected);
-                })),
-                scheduler.register(QueryPlayerCommand.class, ActorHandler.sync((context, message) -> {
-                    QueryPlayerCommand command = (QueryPlayerCommand) message.payload();
-                    command.result().complete(Optional.ofNullable(players.get(command.uid())));
-                })),
-                scheduler.register(QuerySessionCommand.class, ActorHandler.sync((context, message) -> {
-                    QuerySessionCommand command = (QuerySessionCommand) message.payload();
-                    command.result().complete(sessionBindings.find(command.accountId()));
-                })),
-                scheduler.register(RemovePlayerIfOfflineCommand.class, ActorHandler.sync((context, message) -> {
-                    RemovePlayerIfOfflineCommand command = (RemovePlayerIfOfflineCommand) message.payload();
-                    sessionBindings.clean(command.attempt(), players::remove);
-                })));
+        List<ActorSubscription> acquired = new java.util.ArrayList<>();
+        try {
+            acquired.add(scheduler.register(LoginCommand.class,
+                    ActorHandler.sync((context, message) -> loginSession((LoginCommand) message.payload()))));
+            acquired.add(scheduler.register(LogoutCommand.class,
+                    ActorHandler.sync((context, message) -> logoutSession((LogoutCommand) message.payload()))));
+            acquired.add(scheduler.register(LoadPlayerCommand.class, ActorHandler.sync((context, message) -> {
+                LoadPlayerCommand command = (LoadPlayerCommand) message.payload();
+                PlayerProfile profile = command.profile();
+                if (profile.uid() != command.request().uid()) {
+                    throw group.zn.zero.core.error.ZeroException.of(
+                            group.zn.zero.data.error.DataErrorCode.INVALID_ENTITY, "player snapshot uid mismatch", null);
+                }
+                PlayerProfile existing = players.get(profile.uid());
+                PlayerProfile selected = existing != null && existing.version() >= profile.version() ? existing : profile;
+                players.put(profile.uid(), selected);
+                command.result().complete(selected);
+            })));
+            acquired.add(scheduler.register(QueryPlayerCommand.class, ActorHandler.sync((context, message) -> {
+                QueryPlayerCommand command = (QueryPlayerCommand) message.payload();
+                command.result().complete(Optional.ofNullable(players.get(command.uid())));
+            })));
+            acquired.add(scheduler.register(QuerySessionCommand.class, ActorHandler.sync((context, message) -> {
+                QuerySessionCommand command = (QuerySessionCommand) message.payload();
+                command.result().complete(sessionBindings.find(command.accountId()));
+            })));
+            acquired.add(scheduler.register(RemovePlayerIfOfflineCommand.class, ActorHandler.sync((context, message) -> {
+                RemovePlayerIfOfflineCommand command = (RemovePlayerIfOfflineCommand) message.payload();
+                sessionBindings.clean(command.attempt(), players::remove);
+            })));
+            this.subscriptions = List.copyOf(acquired);
+        } catch (RuntimeException | Error failure) {
+            // 构造失败后调用方拿不到服务实例，必须在此撤销已注册的处理器。
+            releaseSubscriptions(acquired, failure);
+            throw failure;
+        }
+    }
 
+    /** 只回收本服务持有的句柄，借用的调度器由组合根关闭。保留首个失败及后续清理错误。 */
+    private static void releaseSubscriptions(final List<ActorSubscription> handles, final Throwable primary) {
+        Throwable first = primary;
+        for (ActorSubscription handle : handles.reversed()) {
+            try {
+                handle.close();
+            } catch (RuntimeException | Error failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+        }
+        if (primary == null && first instanceof RuntimeException failure) throw failure;
+        if (primary == null && first instanceof Error failure) throw failure;
     }
 
     /** session lane 内绑定；完成业务信号时不持状态锁。 */
@@ -378,7 +401,7 @@ public final class LocalPlayerService implements PlayerService, AutoCloseable {
             repositoryLoads.clear();
         }
         try {
-            subscriptions.forEach(ActorSubscription::close);
+            releaseSubscriptions(subscriptions, null);
         } finally {
             ZeroException failure = closedFailure();
             pending.forEach(result -> result.completeExceptionally(failure));

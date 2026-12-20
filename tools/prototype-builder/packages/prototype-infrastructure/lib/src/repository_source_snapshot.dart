@@ -18,10 +18,10 @@ class RepositoryModule {
   /// 生产依赖模块；不包含测试或可选工具。
   final List<String> dependencies;
 
-  /// Declared Maven dependencies excluded when the selected source slice does not use them.
+  /// 仅在已审查的源码子集不再使用某依赖时排除它。
   final List<String> excludedDependencies;
 
-  /// Repository-relative Java subtrees excluded from the reviewed source snapshot.
+  /// 与上述依赖一同排除的 Java 子目录，路径相对仓库根目录。
   final List<String> excludedSourceSubtrees;
 
   /// 已审查外部依赖；固定版本与来源属性必须同时匹配。
@@ -40,16 +40,20 @@ class RepositoryDependency {
   final String version;
   final String property;
 
+  /// 直接编译所选源码仍需要该依赖，Maven 不把它传递给下游消费者。
+  final bool optional;
+
   /// 已审查的传递依赖排除，必须与来源 POM 精确一致并写入生成 POM。
   final List<String> exclusions;
   const RepositoryDependency(
       this.group, this.artifact, this.version, this.property,
-      {this.exclusions = const []});
+      {this.optional = false, this.exclusions = const []});
   Map<String, Object> toJson() => {
         'groupId': group,
         'artifactId': artifact,
         'version': version,
         'sourceProperty': property,
+        if (optional) 'optional': true,
         if (exclusions.isNotEmpty) 'exclusions': exclusions,
       };
 }
@@ -61,17 +65,25 @@ const roomRepositoryModules = [
   RepositoryModule('zero-room', ['zero-actor']),
 ];
 
+/// 工程直接编译协议源码，包括 NativeMemoryZeroBuffer。声明 JNA 不会启用原生缓冲区。
+/// 依赖此模块的配方共用这份声明，纯房间或监控工程无需额外引入 JNA。
+const protocolRepositoryModule = RepositoryModule('zero-protocol', ['zero-core'],
+    externalDependencies: [
+      RepositoryDependency('net.java.dev.jna', 'jna', '5.19.1', 'jna.version',
+          optional: true),
+    ]);
+
 const _redisDataRepositoryModule = RepositoryModule('zero-data-redis', [
   'zero-data',
   'zero-cache'
 ], externalDependencies: [
-  RepositoryDependency('redis.clients', 'jedis', '8.0.1', 'jedis.version'),
+  RepositoryDependency('redis.clients', 'jedis', '8.0.2', 'jedis.version'),
 ]);
 
 /// 认证与房间实现闭包；模块来自所选工作树，驱动来自固定 Maven 坐标。
 const accountRepositoryModules = [
   ...roomRepositoryModules,
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-data', ['zero-core', 'zero-protocol']),
   RepositoryModule('zero-cache', ['zero-core']),
   RepositoryModule('zero-auth', ['zero-data']),
@@ -89,7 +101,7 @@ const accountRepositoryModules = [
 /// 通用 JSON 文档 CRUD 所需源码闭包；只包含已审查的 data envelope 与 JSON API。
 const jsonDataRepositoryModules = [
   RepositoryModule('zero-core', []),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-data', ['zero-core', 'zero-protocol']),
   RepositoryModule('zero-data-json', [
     'zero-data'
@@ -102,7 +114,7 @@ const jsonDataRepositoryModules = [
 /// 通用 PostgreSQL JSON CRUD 所需源码闭包；复用 JSON API 与 JDBC envelope store。
 const postgresqlDataRepositoryModules = [
   RepositoryModule('zero-core', []),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-data', ['zero-core', 'zero-protocol']),
   RepositoryModule('zero-data-json', [
     'zero-data'
@@ -131,7 +143,7 @@ const mongoProviderRepositoryModule = RepositoryModule('zero-data-mongo', [
 /// 通用Mongo JSON CRUD仅包含中立数据能力。
 const mongoDataRepositoryModules = [
   RepositoryModule('zero-core', []),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-data', ['zero-core', 'zero-protocol']),
   RepositoryModule('zero-data-json', [
     'zero-data'
@@ -142,10 +154,10 @@ const mongoDataRepositoryModules = [
   mongoProviderRepositoryModule,
 ];
 
-/// Generic Redis JSON CRUD closure; cache SPI remains a transitive module dependency.
+/// 通用 Redis JSON CRUD 的源码闭包，缓存 SPI 由 Redis 模块传递引入。
 const redisDataRepositoryModules = [
   RepositoryModule('zero-core', []),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   RepositoryModule('zero-data', ['zero-core', 'zero-protocol']),
   RepositoryModule('zero-data-json', [
     'zero-data'
@@ -156,6 +168,9 @@ const redisDataRepositoryModules = [
   RepositoryModule('zero-cache', ['zero-core']),
   _redisDataRepositoryModule,
 ];
+
+/// 保持 NIO 源码、独立房间模板及其依赖锁版本一致，升级时也要复核制品摘要。
+const repositoryNettyVersion = '4.2.19.Final';
 
 /// 四种存储共用的 HTTP 源码闭包；明确生成 NIO，不启用原仓库 linux-native profile。
 const networkRuntimeRepositoryModules = [
@@ -170,15 +185,15 @@ const networkRuntimeRepositoryModules = [
     'zero-security'
   ], externalDependencies: [
     RepositoryDependency('io.netty', 'netty-transport-classes-epoll',
-        '4.2.18.Final', 'netty.version'),
+        repositoryNettyVersion, 'netty.version'),
     RepositoryDependency(
-        'io.netty', 'netty-transport', '4.2.18.Final', 'netty.version'),
+        'io.netty', 'netty-transport', repositoryNettyVersion, 'netty.version'),
     RepositoryDependency(
-        'io.netty', 'netty-codec', '4.2.18.Final', 'netty.version'),
+        'io.netty', 'netty-codec', repositoryNettyVersion, 'netty.version'),
     RepositoryDependency(
-        'io.netty', 'netty-handler', '4.2.18.Final', 'netty.version'),
+        'io.netty', 'netty-handler', repositoryNettyVersion, 'netty.version'),
     RepositoryDependency(
-        'io.netty', 'netty-codec-http', '4.2.18.Final', 'netty.version'),
+        'io.netty', 'netty-codec-http', repositoryNettyVersion, 'netty.version'),
   ]),
 ];
 
@@ -300,7 +315,7 @@ const documentHttpRepositoryModules = [
 /// 无数据域依赖的诊断源码闭包。
 const networkProbeRepositoryModules = [
   RepositoryModule('zero-core', []),
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   ...networkRuntimeRepositoryModules,
   RepositoryModule('zero-protocol-json', [
     'zero-protocol'
@@ -368,7 +383,7 @@ class RepositorySourceSnapshot {
       {this.generatedDependencies = const []});
 
   /// 外部依赖按坐标去重并保持首次出现顺序；冲突不能由后来的模块覆盖。
-  /// 返回不可变列表，不修改来源；版本、来源属性或排除规则冲突时拒绝生成。
+  /// 返回不可变列表，不修改来源；版本、来源属性、可选性或排除规则冲突时拒绝生成。
   List<RepositoryDependency> get externalDependencies =>
       _collectExternalDependencies(modules, generatedDependencies);
 }
@@ -390,11 +405,11 @@ List<RepositoryDependency> _collectExternalDependencies(
     for (final item in module.externalDependencies) {
       final key = '${item.group}:${item.artifact}';
       final exclusions = item.exclusions.toSet().toList()..sort();
-      final declaration = jsonEncode([item.version, item.property, exclusions]);
+      final declaration = jsonEncode([item.version, item.property, item.optional, exclusions]);
       if (declarations.containsKey(key) && declarations[key] != declaration) {
         throw ProjectGenerationException(
             '组合来源依赖冲突：$key（${owners[key]} 与 ${module.id}），'
-            '请统一版本、来源属性与排除规则后重新审查。');
+            '请统一版本、来源属性、可选性与排除规则后重新审查。');
       }
       declarations[key] = declaration;
       owners.putIfAbsent(key, () => module.id);
@@ -595,6 +610,15 @@ class RepositorySourceLoader {
               item.artifact == _text(dependency, 'artifactId'))
           .toList();
       final isExternal = registered.length == 1;
+      // 未声明 optional 的坐标必须继续省略它，不能因为协议支持 JNA 就放宽全部模块。
+      final optional = dependency.findElements('optional').toList();
+      final expectsOptional = isExternal && registered.single.optional;
+      if (expectsOptional
+          ? optional.length != 1 || optional.single.innerText.trim() != 'true'
+          : optional.isNotEmpty) {
+        throw ProjectGenerationException(
+            '依赖 ${_text(dependency, 'artifactId')} 的 optional 声明与来源审查不一致。');
+      }
       final exclusions = dependency
               .getElement('exclusions')
               ?.findElements('exclusion')
@@ -616,7 +640,6 @@ class RepositorySourceLoader {
           : [version, r'${project.version}'];
       if ((!isExternal && _text(dependency, 'groupId') != 'group.zn.zero') ||
           _text(dependency, 'scope').isNotEmpty ||
-          dependency.getElement('optional') != null ||
           dependency.getElement('classifier') != null ||
           (dependency.getElement('version') != null &&
               !allowedVersions.contains(_text(dependency, 'version'))) ||

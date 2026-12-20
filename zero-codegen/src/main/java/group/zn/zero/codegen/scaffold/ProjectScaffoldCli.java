@@ -126,7 +126,10 @@ public final class ProjectScaffoldCli {
     }
 
     private static void fail(final String code, final String message, final int exitCode) {
-        String detail = code + "|" + (message == null ? "" : message);
+        // 升级异常已经带有错误码，保留单个前缀，方便脚本按首个分隔符读取修复建议。
+        String prefix = code + "|";
+        String reason = message == null ? "" : message;
+        String detail = reason.startsWith(prefix) ? reason : prefix + reason;
         System.err.println(detail);
         if (System.getProperty("surefire.test.class.path") != null) {
             throw new IllegalArgumentException(detail);
@@ -244,13 +247,14 @@ public final class ProjectScaffoldCli {
         System.out.println("  --catalog <file>          Explicit trusted catalog JSON (schemaVersion=1); no classpath scanning");
         System.out.println("  --listComponents          List IDs from the selected catalog");
         System.out.println("  --fromKeywords <words>    Select scaffold template from business keywords");
-        System.out.println("  --force                   兼容参数；用户修改冲突时仍拒绝覆盖");
-        System.out.println("  --plan                    只计算升级计划，不写文件（默认安全操作）");
-        System.out.println("  --diff                    计划并输出冲突文件摘要，不写文件");
+        System.out.println("  --force                   首建时允许非空目录，仍拒绝覆盖内容不同的文件");
+        System.out.println("  未指定升级操作时默认创建工程。已有工程请先用 --plan 检查变更。");
+        System.out.println("  --plan                    只计算升级计划，不改写目标工程");
+        System.out.println("  --diff                    额外输出冲突文件摘要，不改写目标工程");
         System.out.println("  --apply                   应用无冲突计划并保存事务快照");
-        System.out.println("  --migrate                 显式升级旧 ownership manifest");
+        System.out.println("  --migrate                 按已登记文件的当前内容更新归属清单");
         System.out.println("  --rollback                恢复最近一次已提交或失败事务");
-        System.out.println("  --abort                   保留兼容语义并报告当前事务状态");
+        System.out.println("  --abort                   撤销未提交的升级并恢复快照，已提交时请用 --rollback");
         System.out.println("  --listTemplates           Print supported templates");
         System.out.println("  --recommend <keywords>    Recommend templates by business keywords");
         System.out.println("  --describeTemplate <name> Print detailed template information");

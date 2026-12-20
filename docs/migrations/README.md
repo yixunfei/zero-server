@@ -2,6 +2,8 @@
 
 - [2026-12-14 架构工作台与服务工程迁移](20261214-builder-workbench.zh-CN.md)
 
+- [2026-12-13 生成工程依赖、脚手架回滚与运行时行为](20261213-scaffold-runtime-review.zh-CN.md)
+
 - [Java 21 原生协议缓冲区与 WebSocket 写超时](20261211-native-buffer.zh-CN.md)
 - [v0.2.0 架构工具与源码迁移](20261211-builder-release.zh-CN.md)
 

@@ -16,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 
@@ -129,9 +128,7 @@ public final class ScaffoldUpgradeService {
             return ScaffoldChangePlan.migrationRequired(
                     manifest.migrationReason().orElse("ownership manifest 不可用"));
         }
-        var metadata = com.google.gson.JsonParser.parseString(Files.readString(
-                target.resolve(ScaffoldOwnershipManifest.PATH), StandardCharsets.UTF_8)).getAsJsonObject();
-        if (metadata.has("catalogId") && !components.catalogId().equals(metadata.get("catalogId").getAsString())) {
+        if (!manifest.matchesCatalog(components.catalogId())) {
             throw new ScaffoldUpgradeException("SCAFFOLD-CATALOG-MISMATCH",
                     "升级必须显式传入初次生成的组件目录；请检查 --catalog");
         }
@@ -156,6 +153,7 @@ public final class ScaffoldUpgradeService {
     public ScaffoldTransaction apply(final ProjectScaffoldRequest request) throws IOException {
         Path target = request.outputDirectory();
         try (UpgradeLock ignored = acquireLock(target)) {
+            requireSettledTransaction(target);
             ScaffoldChangePlan plan = plan(request);
             if (plan.requiresMigration()) {
                 throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-REQUIRED", plan.reason());
@@ -202,35 +200,35 @@ public final class ScaffoldUpgradeService {
     }
 
     private String rollbackLocked(final Path target) throws IOException {
-            Path transaction = locateLatest(target);
-            Path before = transaction.resolve(BEFORE);
-            Path after = transaction.resolve(AFTER);
-            if (!Files.isDirectory(before) || !Files.isDirectory(after)) {
-                throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-NOT-FOUND", "事务快照缺失: " + transaction);
-            }
-            String state = readState(transaction);
-            if (state.equals("ROLLED_BACK")) {
-                return transaction.getFileName().toString();
-            }
-            if (!state.equals("COMMITTED") && !state.equals("RECOVERY_REQUIRED")
-                    && !state.equals("COMMITTING") && !state.equals("PREPARED")) {
-                throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-INVALID", "事务状态不可回滚: " + state);
-            }
-            for (Path file : files(before)) {
-                String relative = before.relativize(file).toString().replace('\\', '/');
-                atomicReplace(file, ScaffoldOwnershipManifest.resolveWithin(target, relative));
-            }
-            for (Path file : files(after)) {
-                String relative = after.relativize(file).toString().replace('\\', '/');
-                Path restored = ScaffoldOwnershipManifest.resolveWithin(before, relative);
-                Path destination = ScaffoldOwnershipManifest.resolveWithin(target, relative);
-                if (!Files.exists(restored)) {
-                    Files.deleteIfExists(destination);
-                }
-            }
-            writeState(transaction, "ROLLED_BACK");
+        Path transaction = locateLatest(target);
+        Path before = transaction.resolve(BEFORE);
+        Path after = transaction.resolve(AFTER);
+        ScaffoldCreationTransaction.validate(before);
+        ScaffoldCreationTransaction.validate(after);
+        if (!Files.isDirectory(before) || !Files.isDirectory(after)) {
+            throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-NOT-FOUND", "事务快照缺失: " + transaction);
+        }
+        String state = readState(transaction);
+        if (state.equals("ROLLED_BACK")) {
             return transaction.getFileName().toString();
         }
+        if (!Set.of("COMMITTED", "RECOVERY_REQUIRED", "COMMITTING", "PREPARED").contains(state)) {
+            throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-INVALID", "事务状态不可回滚: " + state);
+        }
+
+        // 整批预检必须在第一次改写前完成，归属清单最后恢复，便于中断后重试。
+        var rollback = ScaffoldRollbackPlan.prepare(target, before, after);
+        for (String relative : rollback.restore()) {
+            replaceFromSnapshot(before.resolve(relative), target.resolve(relative), ScaffoldUpgradeService::atomicReplace);
+        }
+        for (String relative : rollback.remove()) {
+            Files.deleteIfExists(target.resolve(relative));
+        }
+        replaceFromSnapshot(before.resolve(ScaffoldOwnershipManifest.PATH),
+                target.resolve(ScaffoldOwnershipManifest.PATH), ScaffoldUpgradeService::atomicReplace);
+        writeState(transaction, "ROLLED_BACK");
+        return transaction.getFileName().toString();
+    }
 
     /**
      * 放弃尚未成功提交的事务：仅允许对 {@code PREPARED}/{@code COMMITTING}/{@code RECOVERY_REQUIRED}
@@ -243,8 +241,7 @@ public final class ScaffoldUpgradeService {
     public String abort(final Path target) throws IOException {
         try (UpgradeLock ignored = acquireLock(target)) {
             Path transaction = locateLatest(target);
-            String state = Files.isRegularFile(transaction.resolve(STATE))
-                    ? Files.readString(transaction.resolve(STATE), StandardCharsets.UTF_8).trim() : "";
+            String state = readState(transaction);
             if (state.equals("COMMITTED")) {
                 throw new ScaffoldUpgradeException("SCAFFOLD-ABORT-NOT-ALLOWED",
                         "最近事务已提交，请使用 --rollback 显式回滚");
@@ -266,17 +263,16 @@ public final class ScaffoldUpgradeService {
             throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-REQUIRED", "zero-scaffold.json 不存在");
         }
         try (UpgradeLock ignored = acquireLock(target)) {
+            requireSettledTransaction(target);
             ScaffoldCreationTransaction.validate(manifestPath);
             ScaffoldOwnershipManifest manifest = ScaffoldOwnershipManifest.parse(
                     Files.readString(manifestPath, StandardCharsets.UTF_8));
-            if (manifest.files().isEmpty() || !manifest.rejectedEntries().isEmpty()) {
+            if (manifest.schemaVersion() > ScaffoldOwnershipManifest.CURRENT_SCHEMA_VERSION
+                    || manifest.files().isEmpty() || !manifest.rejectedEntries().isEmpty()) {
                 throw new ScaffoldUpgradeException("SCAFFOLD-MIGRATION-INVALID",
-                        "ownership 记录不可采用，需人工核对: " + manifest.rejectedEntries());
+                        "归属版本或文件记录无法采用，请先核对清单。");
             }
-            String marker = "{\n  \"schemaVersion\": " + manifest.schemaVersion()
-                    + ",\n  \"ownershipSchemaVersion\": " + ScaffoldOwnershipManifest.CURRENT_SCHEMA_VERSION
-                    + ",\n  \"generator\": \"zero-codegen/project-scaffold\",\n  \"files\": [\n"
-                    + ScaffoldOwnershipManifest.renderFilesArray(adopt(target, manifest)) + "\n  ]\n}\n";
+            String marker = manifest.migrated(adopt(target, manifest));
             Path staged = Files.createTempFile(target, ".zero-manifest-", ".tmp");
             try {
                 Files.writeString(staged, marker, StandardCharsets.UTF_8);
@@ -313,13 +309,23 @@ public final class ScaffoldUpgradeService {
         Map<String, String> contents = new LinkedHashMap<>();
         List<ScaffoldChangePlan.Change> changes = new ArrayList<>();
         List<String> conflicts = new ArrayList<>();
-        Set<String> manifestPaths = new HashSet<>(manifest.files().keySet());
+        List<ScaffoldOwnershipManifest.OwnedFile> userFiles = new ArrayList<>();
         for (ScaffoldOwnershipManifest.OwnedFile entry : manifest.files().values()) {
             String relative = entry.path();
             if (relative.equals(ScaffoldOwnershipManifest.PATH)) {
                 continue;
             }
             Path generated = rendered.resolve(relative);
+            if (!entry.generated()) {
+                // 用户扩展不参与升级。如果新模板占用其路径，即使文件字节相同也不能接管。
+                if (Files.exists(generated)) {
+                    conflicts.add(relative);
+                    changes.add(new ScaffoldChangePlan.Change(relative, STATUS_CONFLICT, entry.sha256(), ""));
+                } else {
+                    userFiles.add(entry);
+                }
+                continue;
+            }
             if (!Files.isRegularFile(generated)) {
                 changes.add(new ScaffoldChangePlan.Change(relative, STATUS_MISSING, entry.sha256(), ""));
                 if (Files.isRegularFile(target.resolve(relative))) {
@@ -346,28 +352,30 @@ public final class ScaffoldUpgradeService {
         try (var stream = Files.walk(rendered)) {
             for (Path file : stream.filter(Files::isRegularFile).toList()) {
                 String relative = rendered.relativize(file).toString().replace('\\', '/');
-                if (relative.equals(ScaffoldOwnershipManifest.PATH) || manifestPaths.contains(relative)) {
+                if (relative.equals(ScaffoldOwnershipManifest.PATH) || manifest.files().containsKey(relative)) {
                     continue;
                 }
                 String content = Files.readString(file, StandardCharsets.UTF_8);
                 String targetHash = ScaffoldOwnershipManifest.hashContent(content);
                 Path current = target.resolve(relative);
-                if (!Files.isRegularFile(current)) {
+                if (Files.notExists(current)) {
                     contents.put(relative, content);
                     changes.add(new ScaffoldChangePlan.Change(relative, STATUS_ADDED, "", targetHash));
-                } else if (ScaffoldOwnershipManifest.hashFile(current).equals(targetHash)) {
-                    changes.add(new ScaffoldChangePlan.Change(relative, STATUS_UNCHANGED, "", targetHash));
                 } else {
                     conflicts.add(relative);
                     changes.add(new ScaffoldChangePlan.Change(relative, STATUS_CONFLICT, "", targetHash));
                 }
             }
         }
-        Path generatedManifest = rendered.resolve(ScaffoldOwnershipManifest.PATH);
-        if (Files.isRegularFile(generatedManifest)) {
-            contents.put(ScaffoldOwnershipManifest.PATH,
-                    Files.readString(generatedManifest, StandardCharsets.UTF_8));
+        String marker = Files.readString(rendered.resolve(ScaffoldOwnershipManifest.PATH), StandardCharsets.UTF_8);
+        if (!userFiles.isEmpty()) {
+            // 新模板不知道用户自行登记的扩展。只带回原归属记录，不读取或重新认领扩展内容。
+            var next = ScaffoldOwnershipManifest.parse(marker);
+            if (!next.isUsable()) throw new IOException("新模板的归属清单无效");
+            userFiles.addAll(next.files().values());
+            marker = next.migrated(userFiles);
         }
+        contents.put(ScaffoldOwnershipManifest.PATH, marker);
         changes.sort(Comparator.comparing(ScaffoldChangePlan.Change::path));
         return new ScaffoldChangePlan(changes, conflicts, "", contents);
     }
@@ -375,6 +383,7 @@ public final class ScaffoldUpgradeService {
     private void snapshot(final Path target, final Path before, final List<String> paths) throws IOException {
         for (String relative : paths) {
             Path current = ScaffoldOwnershipManifest.resolveWithin(target, relative);
+            ScaffoldCreationTransaction.validate(current);
             if (Files.isRegularFile(current)) {
                 copy(current, ScaffoldOwnershipManifest.resolveWithin(before, relative));
             }
@@ -397,13 +406,38 @@ public final class ScaffoldUpgradeService {
         for (String relative : paths) {
             Path staged = ScaffoldOwnershipManifest.resolveWithin(after, relative);
             if (Files.isRegularFile(staged)) {
-                replacer.replace(staged, ScaffoldOwnershipManifest.resolveWithin(target, relative));
+                Path destination = ScaffoldOwnershipManifest.resolveWithin(target, relative);
+                ScaffoldCreationTransaction.validate(destination);
+                replaceFromSnapshot(staged, destination, replacer);
             }
+        }
+    }
+
+    /** 原子移动只消费临时副本，提交和回滚中断后仍可按两份快照重试。 */
+    private static void replaceFromSnapshot(
+            final Path source, final Path destination, final FileReplacer replacement) throws IOException {
+        Files.createDirectories(destination.getParent());
+        Path temporary = Files.createTempFile(destination.getParent(), ".zero-atomic-", ".tmp");
+        try {
+            copy(source, temporary);
+            replacement.replace(temporary, destination);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    /** 失败事务的 LATEST 是恢复入口，在回滚前不能被下一次写入覆盖。 */
+    private void requireSettledTransaction(final Path target) throws IOException {
+        if (Files.notExists(target.resolve(LATEST))) return;
+        String state = readState(locateLatest(target));
+        if (!state.equals("COMMITTED") && !state.equals("ROLLED_BACK")) {
+            throw new ScaffoldUpgradeException("SCAFFOLD-RECOVERY-REQUIRED", "请先用 --rollback 恢复上一次升级");
         }
     }
 
     private Path locateLatest(final Path target) throws IOException {
         Path pointer = target.resolve(LATEST);
+        ScaffoldCreationTransaction.validate(pointer);
         if (!Files.isRegularFile(pointer)) {
             throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-NOT-FOUND", "没有可回滚的事务指针");
         }
@@ -413,6 +447,7 @@ public final class ScaffoldUpgradeService {
             throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-INVALID", "事务指针为空");
         }
         Path transaction = root.resolve(id).normalize();
+        ScaffoldCreationTransaction.validate(transaction);
         if (!transaction.startsWith(root) || transaction.getParent() == null
                 || !transaction.getParent().equals(root) || !Files.isDirectory(transaction)) {
             throw new ScaffoldUpgradeException("SCAFFOLD-ROLLBACK-INVALID", "事务指针无效: " + id);
@@ -499,11 +534,6 @@ public final class ScaffoldUpgradeService {
         atomicWriteString(transaction.resolve(STATE), value + System.lineSeparator());
     }
 
-    private static List<Path> files(final Path root) throws IOException {
-        try (var stream = Files.walk(root)) {
-            return stream.filter(Files::isRegularFile).sorted(Comparator.comparing(Path::toString)).toList();
-        }
-    }
 
     private static void deleteTree(final Path root) throws IOException {
         if (!Files.exists(root)) {
@@ -579,8 +609,7 @@ public final class ScaffoldUpgradeService {
         public String summary() {
             long changed = changes.stream().filter(change -> change.status().equals(STATUS_CHANGED)
                     || change.status().equals(STATUS_ADDED)).count();
-            long conflicts = changes.stream().filter(change -> change.status().equals(STATUS_CONFLICT)).count();
-            return "changes=" + changed + "|conflicts=" + conflicts;
+            return "changes=" + changed + "|conflicts=" + conflicts.size();
         }
 
         static ScaffoldChangePlan migrationRequired(final String reason) {
@@ -591,7 +620,7 @@ public final class ScaffoldUpgradeService {
          * 单文件三路分类。
          *
          * @param path 相对路径。
-         * @param status {@code generator-changed}/{@code unchanged-target}/{@code conflict}。
+         * @param status 新增、更新、与目标相同、模板中缺失或发生冲突。是否阻止升级以计划的冲突列表为准。
          * @param baseHash 上一个成功 manifest 的基线摘要。
          * @param targetHash 本次渲染内容的摘要。
          * @author zn

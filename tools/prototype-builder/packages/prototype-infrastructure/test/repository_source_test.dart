@@ -236,11 +236,11 @@ void main() {
         createFile: (name) => path.equals(name, license.path)
             ? growing
             : realFileSystem.run(() => File(name)),
-        fseGetType: (name, followLinks) => realFileSystem.run(
-            () => FileSystemEntity.type(name, followLinks: followLinks)),
+        fseGetType: (name, followLinks) => realFileSystem
+            .run(() => FileSystemEntity.type(name, followLinks: followLinks)),
       ),
-      throwsA(isA<ProjectGenerationException>().having(
-          (failure) => failure.message, 'message', contains('文件大小'))),
+      throwsA(isA<ProjectGenerationException>()
+          .having((failure) => failure.message, 'message', contains('文件大小'))),
     );
     expect(growing.bytesRead, 2 * 1024 * 1024 + 1);
     expect(await license.length(), greaterThan(growing.bytesRead));
@@ -302,6 +302,42 @@ void main() {
         loader.load(root.path), throwsA(isA<ProjectGenerationException>()));
   });
 
+  test('optional dependencies must match the selected source exactly',
+      () async {
+    const loader = RepositorySourceLoader(modules: [
+      ...roomRepositoryModules,
+      protocolRepositoryModule,
+    ]);
+    final module = Directory('${root.path}/zero-protocol');
+    final java = Directory('${module.path}/src/main/java');
+    await java.create(recursive: true);
+    await File('${java.path}/Example.java').writeAsString('class Example {}');
+    final pom = File('${module.path}/pom.xml');
+    final core = await File('${root.path}/zero-actor/pom.xml').readAsString();
+    final parent = File('${root.path}/zero-parent/pom.xml');
+    await parent.writeAsString(
+        '<project><properties><jna.version>5.19.1</jna.version></properties></project>');
+    for (final flag in [
+      '',
+      '<optional>false</optional>',
+      '<optional>true</optional>'
+    ]) {
+      await pom.writeAsString(
+          core.replaceFirst('zero-actor', 'zero-protocol').replaceFirst(
+              '</dependencies>',
+              r'<dependency><groupId>net.java.dev.jna</groupId><artifactId>jna</artifactId>'
+                  r'<version>${jna.version}</version>'
+                  '$flag</dependency></dependencies>'));
+      final result = loader.load(root.path, selected: ['zero-protocol']);
+      if (flag == '<optional>true</optional>') {
+        expect((await result).externalDependencies.single.optional, isTrue);
+      } else {
+        await expectLater(result, throwsA(isA<ProjectGenerationException>()));
+      }
+    }
+    expect((await loader.load(root.path)).externalDependencies, isEmpty);
+  });
+
   test(
       'repository rendering calls zero-room and owns every emitted source file',
       () async {
@@ -320,6 +356,7 @@ void main() {
         contains('completed(backend.settle'));
     expect(
         files['pom.xml']!.contents, contains('vendor/zero-room/src/main/java'));
+    expect(files['pom.xml']!.contents, isNot(contains('net.java.dev.jna')));
     final ownership =
         jsonDecode(files['reports/file-ownership.json']!.contents);
     expect(
@@ -609,6 +646,11 @@ void main() {
     final files = {for (final item in project.files) item.path: item.contents};
     expect(project.profileId, genericRedisDataProfileId);
     expect(files['pom.xml'], contains('<artifactId>jedis</artifactId>'));
+    expect(files['pom.xml'], contains('<artifactId>slf4j-simple</artifactId>'));
+    expect(files['src/main/resources/simplelogger.properties'],
+        contains('org.slf4j.simpleLogger.logFile=System.err'));
+    expect(files['reports/data-domain-implementation.json'],
+        contains('org.slf4j:slf4j-simple'));
     expect(files['pom.xml'], contains('vendor/zero-data-redis/src/main/java'));
     expect(files['pom.xml'], contains('vendor/zero-data-json/src/main/java'));
     expect(

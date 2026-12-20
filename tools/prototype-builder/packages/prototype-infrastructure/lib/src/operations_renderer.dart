@@ -11,6 +11,7 @@ import 'monitor_assets.dart';
 import 'operations_java.dart';
 import 'operations_test_java.dart';
 import 'gm_test_java.dart';
+import 'repository_pom.dart';
 import 'repository_source_snapshot.dart';
 import 'snapshot_validation.dart';
 import 'generated_project_quality.dart';
@@ -129,12 +130,8 @@ class LocalOperationsProjectRenderer implements ProjectRendererPort {
     final roots = snapshot.modules
         .map((m) => '<source>vendor/${m.id}/src/main/java</source>')
         .join();
-    final deps = {
-      for (final m in snapshot.modules)
-        for (final d in m.externalDependencies)
-          '<dependency><groupId>${d.group}</groupId><artifactId>${d.artifact}</artifactId><version>${d.version}</version></dependency>'
-    }.join();
-    return '''<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>group.zn.zero.prototype</groupId><artifactId>ops-local</artifactId><version>0.1.0-SNAPSHOT</version><properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties><dependencies>$deps<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency></dependencies><build><plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version><executions><execution><id>vendor</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals><configuration><sources>$roots</sources></configuration></execution></executions></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build><profiles><profile><id>quality</id>$generatedQualityBuild</profile></profiles></project>''';
+    final pom = '''<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>group.zn.zero.prototype</groupId><artifactId>ops-local</artifactId><version>0.1.0-SNAPSHOT</version><properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties><dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency></dependencies><build><plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version><executions><execution><id>vendor</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals><configuration><sources>$roots</sources></configuration></execution></executions></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version></plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build><profiles><profile><id>quality</id>$generatedQualityBuild</profile></profiles></project>''';
+    return withRepositoryDependencies(pom, snapshot);
   }
 
   void _validateSnapshot() => validateCompositionSnapshot(snapshot);

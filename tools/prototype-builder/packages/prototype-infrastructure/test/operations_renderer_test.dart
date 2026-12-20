@@ -6,6 +6,7 @@ import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 import 'package:prototype_infrastructure/prototype_infrastructure.dart';
 import 'package:test/test.dart';
+import 'package:xml/xml.dart';
 
 BlueprintDocument create() => const LocalOperationsRequirementUseCase().apply(
       const BlueprintDocument(project: ProjectSpec(id: 'ops', name: '运维')),
@@ -63,7 +64,9 @@ void main() {
     expect(pom, contains('<failThreshold>High</failThreshold>'));
     expect(
         pom, contains('<include>group/zn/zero/prototype/**/*.class</include>'));
-    expect(pom, contains('<element>BUNDLE</element><limits>'));
+    final bundle = XmlDocument.parse(pom).findAllElements('rule').singleWhere(
+        (rule) => rule.getElement('element')?.innerText == 'BUNDLE');
+    expect(bundle.getElement('limits'), isNotNull);
     expect(
         pom,
         contains(

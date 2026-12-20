@@ -1,13 +1,12 @@
 package group.zn.zero.codegen.scaffold;
 
+import group.zn.zero.codegen.scaffold.ScaffoldOwnershipManifest.OwnedFile;
 import group.zn.zero.runtime.capability.MavenCoordinate;
 import group.zn.zero.runtime.capability.RuntimeCapabilityModel;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -192,9 +191,9 @@ public final class ProjectScaffoldGenerator {
         values.put("__CONFIG_DEFAULTS__", ScaffoldConfiguration.defaults(selection));
         values.put("__DIAGNOSIS_STATUS__", "report.missingConfigKeys().isEmpty() ? \"ok\" : \"incomplete\"");
         values.put("__DIAGNOSIS_KEYS__", "report.missingConfigKeys()");
-        values.put("__CATALOG_ID_JSON__", jsonString(components.catalogId()));
+        values.put("__CATALOG_ID_JSON__", ScaffoldOwnershipManifest.json(components.catalogId()));
         request.selections().ids().forEach((key, value) ->
-                values.put("__WIZARD_" + key.toUpperCase(Locale.ROOT) + "_JSON__", jsonString(value)));
+                values.put("__WIZARD_" + key.toUpperCase(Locale.ROOT) + "_JSON__", ScaffoldOwnershipManifest.json(value)));
         values.put("__WIZARD_ARCHITECTURE_ID__", request.selections().architecture().id());
         boolean cluster = request.selections().architecture() == ScaffoldSelections.Architecture.CLUSTER;
         values.put("__DEPLOYMENT_ROLES__", cluster ? "center,logic-1,logic-2" : "center,logic-1");
@@ -206,15 +205,15 @@ public final class ProjectScaffoldGenerator {
             final Map<String, String> values,
             final ProjectScaffoldRequest request) {
         ScaffoldTemplate template = request.template();
-        values.put("__PROJECT_NAME_JSON__", jsonString(request.projectName()));
-        values.put("__PACKAGE_JSON__", jsonString(request.packageName()));
-        values.put("__ZERO_VERSION_JSON__", jsonString(request.zeroVersion()));
-        values.put("__TEMPLATE_NAME_JSON__", jsonString(template.id()));
-        values.put("__TEMPLATE_DESCRIPTION_JSON__", jsonString(template.description()));
-        values.put("__TEMPLATE_USE_CASE_JSON__", jsonString(template.useCase()));
-        values.put("__PROTOCOL_FILE_JSON__", jsonString(template.protocolOutput()));
-        values.put("__SUMMARY_PREFIX_JSON__", jsonString(template.summaryPrefix()));
-        values.put("__PRODUCTION_GAP_JSON__", jsonString(template.productionGap()));
+        values.put("__PROJECT_NAME_JSON__", ScaffoldOwnershipManifest.json(request.projectName()));
+        values.put("__PACKAGE_JSON__", ScaffoldOwnershipManifest.json(request.packageName()));
+        values.put("__ZERO_VERSION_JSON__", ScaffoldOwnershipManifest.json(request.zeroVersion()));
+        values.put("__TEMPLATE_NAME_JSON__", ScaffoldOwnershipManifest.json(template.id()));
+        values.put("__TEMPLATE_DESCRIPTION_JSON__", ScaffoldOwnershipManifest.json(template.description()));
+        values.put("__TEMPLATE_USE_CASE_JSON__", ScaffoldOwnershipManifest.json(template.useCase()));
+        values.put("__PROTOCOL_FILE_JSON__", ScaffoldOwnershipManifest.json(template.protocolOutput()));
+        values.put("__SUMMARY_PREFIX_JSON__", ScaffoldOwnershipManifest.json(template.summaryPrefix()));
+        values.put("__PRODUCTION_GAP_JSON__", ScaffoldOwnershipManifest.json(template.productionGap()));
     }
 
     private String dependenciesXml(final List<ScaffoldDependency> dependencies) {
@@ -236,7 +235,7 @@ public final class ProjectScaffoldGenerator {
     }
 
     private String jsonLines(final List<String> values) {
-        return values.stream().map(value -> "    " + jsonString(value)).collect(java.util.stream.Collectors.joining(",\n"));
+        return values.stream().map(value -> "    " + ScaffoldOwnershipManifest.json(value)).collect(java.util.stream.Collectors.joining(",\n"));
     }
 
     private List<FileMapping> mappings(
@@ -430,30 +429,19 @@ public final class ProjectScaffoldGenerator {
             final Map<String, String> values) throws IOException {
         List<OwnedFile> files = new ArrayList<>();
         for (FileMapping mapping : mappings) {
-            if (!mapping.output().equals("zero-scaffold.json")) {
-                files.add(new OwnedFile(mapping.output(), "generated", mapping.template(), sha256(target.resolve(mapping.output()))));
+            if (!mapping.output().equals(ScaffoldOwnershipManifest.PATH)) {
+                files.add(generatedFile(target, mapping.output(), mapping.template()));
             }
         }
-        files.add(new OwnedFile(assemblyOutput, "generated", "<runtime-assembly>", sha256(target.resolve(assemblyOutput))));
-        files.add(new OwnedFile(adapterRequirementsOutput, "generated", "<wizard-adapter-contracts>",
-                sha256(target.resolve(adapterRequirementsOutput))));
-        files.add(new OwnedFile(adapterRequirementsTestOutput, "generated", "<wizard-adapter-contract-tests>",
-                sha256(target.resolve(adapterRequirementsTestOutput))));
-        files.add(new OwnedFile(configOutput, "generated", "<configuration>", sha256(target.resolve(configOutput))));
-        files.add(new OwnedFile(selectionOutput, "generated", "<wizard-selections>", sha256(target.resolve(selectionOutput))));
-        files.add(new OwnedFile(adapterContractsOutput, "generated", "<wizard-adapter-contracts-doc>",
-                sha256(target.resolve(adapterContractsOutput))));
-        files.add(new OwnedFile("zero-scaffold.json", "generated", "zero-scaffold.json.tpl", ""));
-        files.sort(java.util.Comparator.comparing(OwnedFile::path));
-        StringBuilder rendered = new StringBuilder();
-        for (OwnedFile file : files) {
-            if (rendered.length() > 0) rendered.append(",\n");
-            rendered.append("    {\"path\": ").append(jsonString(file.path()))
-                    .append(", \"owner\": ").append(jsonString(file.owner()))
-                    .append(", \"template\": ").append(jsonString(file.template()))
-                    .append(", \"sha256\": ").append(jsonString(file.sha256())).append("}");
-        }
-        values.put("__OWNERSHIP_FILES__", rendered.toString());
+        files.add(generatedFile(target, assemblyOutput, "<runtime-assembly>"));
+        files.add(generatedFile(target, adapterRequirementsOutput, "<wizard-adapter-contracts>"));
+        files.add(generatedFile(target, adapterRequirementsTestOutput, "<wizard-adapter-contract-tests>"));
+        files.add(generatedFile(target, configOutput, "<configuration>"));
+        files.add(generatedFile(target, selectionOutput, "<wizard-selections>"));
+        files.add(generatedFile(target, adapterContractsOutput, "<wizard-adapter-contracts-doc>"));
+        files.add(new OwnedFile(ScaffoldOwnershipManifest.PATH, OwnedFile.OWNER_GENERATED,
+                "zero-scaffold.json.tpl", ScaffoldOwnershipManifest.SELF_HASH));
+        values.put("__OWNERSHIP_FILES__", ScaffoldOwnershipManifest.renderFilesArray(files));
         String manifest = Files.readString(
                 request.templateRoot().resolve(request.template().directory()).resolve("zero-scaffold.json.tpl"),
                 StandardCharsets.UTF_8);
@@ -461,44 +449,10 @@ public final class ProjectScaffoldGenerator {
         write(target, "zero-scaffold.json", manifest);
     }
 
-    private String sha256(final Path file) throws IOException {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-            StringBuilder result = new StringBuilder();
-            for (byte value : digest) result.append(String.format(Locale.ROOT, "%02x", value));
-            return result.toString();
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("SHA-256 unavailable", exception);
-        }
-    }
-
-    private record OwnedFile(String path, String owner, String template, String sha256) {
-    }
-
-    private String jsonString(final String value) {
-        StringBuilder builder = new StringBuilder(value.length() + 2).append('"');
-        for (int index = 0; index < value.length(); index++) {
-            char current = value.charAt(index);
-            switch (current) {
-                case '"' -> builder.append("\\\"");
-                case '\\' -> builder.append("\\\\");
-                case '\b' -> builder.append("\\b");
-                case '\f' -> builder.append("\\f");
-                case '\n' -> builder.append("\\n");
-                case '\r' -> builder.append("\\r");
-                case '\t' -> builder.append("\\t");
-                default -> appendJsonCharacter(builder, current);
-            }
-        }
-        return builder.append('"').toString();
-    }
-
-    private void appendJsonCharacter(final StringBuilder builder, final char value) {
-        if (value < 0x20) {
-            builder.append(String.format(Locale.ROOT, "\\u%04x", (int) value));
-        } else {
-            builder.append(value);
-        }
+    /** 首建与升级都按磁盘上的实际字节计算摘要，确保换行和编码规则一致。 */
+    private OwnedFile generatedFile(final Path target, final String path, final String template) throws IOException {
+        return new OwnedFile(path, OwnedFile.OWNER_GENERATED, template,
+                ScaffoldOwnershipManifest.hashFile(target.resolve(path)));
     }
 
     private record FileMapping(String template, String output) {

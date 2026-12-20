@@ -36,7 +36,9 @@ class ProjectScaffoldCliTest {
             System.setOut(original);
         }
         String help = output.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(help.contains("默认创建工程"));
         assertTrue(help.contains("--plan"));
+        assertTrue(help.contains("撤销未提交的升级并恢复快照"));
         assertTrue(help.contains("--rollback"));
         assertTrue(help.contains("--migrate"));
         assertEquals(0, help.indexOf("zeroServer local game scaffold generator"));

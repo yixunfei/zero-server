@@ -16,7 +16,8 @@ public interface GameRuntime extends Lifecycle, AutoCloseable {
 
     /**
      * 启动并在统一 startup deadline 内同步等待 mandatory 异步健康探针。
-     * 仅生命周期控制线程调用，不得在 Actor 或 Netty IO 线程调用；失败执行回滚。
+     * 仅生命周期控制线程调用，不得在 Actor 或 Netty IO 线程调用。实例只允许启动一次，
+     * 组件回调重入启动同一实例也会被拒绝。启动失败后应调用 close，处理仍待清理的资源。
      * @throws group.zn.zero.runtime.diagnostics.RuntimeAssemblyException 探针失败、超时或启动失败。
      */
     @Override void start();
@@ -70,7 +71,9 @@ public interface GameRuntime extends Lifecycle, AutoCloseable {
     RuntimeAssemblyReport report();
 
     /**
-     * 返回已知健康结果；读取不触发新探针。
+     * 返回已记录的探针结果和动态健康快照，读取不触发新探针。
+     * 仅在采样到 RUNNING 时读取动态源，其余状态下动态结果为 UNKNOWN。
+     * 快照不能保证随后发出的请求仍可获准执行。
      *
      * @return 健康快照；不可为空。
      */

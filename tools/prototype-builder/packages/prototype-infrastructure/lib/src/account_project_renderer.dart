@@ -109,7 +109,7 @@ class AccountProjectRenderer implements ProjectRendererPort {
                 .map((item) => item.toJson())
                 .toList(),
             'applicationVersions': {
-              'netty': '4.2.19.Final',
+              'netty': repositoryNettyVersion,
               'jackson': '2.22.4',
               'junit': '6.1.3'
             },

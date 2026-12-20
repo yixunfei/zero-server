@@ -175,6 +175,13 @@ final class NettyServerResources implements AutoCloseable {
             observeListener(channel);
             return;
         }
+        // close 请求的回调可能同步完成并触发自有 IO 退出。必须先观察实际关闭，
+        // 否则再向已退出的事件循环登记 closeFuture 回调会被拒绝。
+        try {
+            channel.closeFuture().addListener(ignored -> observeListener(channel));
+        } catch (RuntimeException | Error cause) {
+            failed(cause);
+        }
         try {
             channel.close().addListener(done -> {
                 if (!done.isSuccess()) failed(done.cause());
@@ -182,10 +189,10 @@ final class NettyServerResources implements AutoCloseable {
                 observeListener(channel);
                 signal();
             });
-            channel.closeFuture().addListener(ignored -> observeListener(channel));
         } catch (RuntimeException | Error cause) {
             failed(cause);
             synchronized (lock) { listenerClosePending = false; }
+            signal();
         }
         observeListener(channel);
     }

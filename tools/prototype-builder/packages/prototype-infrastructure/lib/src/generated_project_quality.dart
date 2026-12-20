@@ -1,4 +1,5 @@
 import 'package:prototype_application/prototype_application.dart';
+import 'package:xml/xml.dart';
 
 /// Quality configuration copied into each self-contained operations project.
 const generatedCheckstyleRules = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -105,19 +106,26 @@ void appendGeneratedQualityFiles(List<GeneratedProjectFile> files,
     ..add(file('config/pmd/zero-pmd-ruleset.xml', generatedPmdRules));
 }
 
-/// 把共享 quality profile 注入没有 profile 段的 POM。
+/// 把共享 quality profile 追加到应用的 profiles，保留配方已有的其他配置。
 ///
 /// 组合层只负责装配；规则文本仍由本文件唯一持有，避免第二个 owner 复制门禁。
 /// 已存在同名 profile 或缺少根元素时直接失败，不输出半配置工程。
 String withGeneratedQualityProfile(String pom) {
-  if (pom.contains('<id>quality</id>')) {
-    throw const ProjectGenerationException('POM 已包含 quality profile，拒绝重复注入。');
-  }
-  final index = pom.lastIndexOf('</project>');
-  if (index < 0) {
+  final document = XmlDocument.parse(pom);
+  final project = document.rootElement;
+  if (project.name.local != 'project') {
     throw const ProjectGenerationException(
         'POM 缺少 project 根元素，无法注入 quality profile。');
   }
-  return pom.replaceRange(index, index,
-      '<profiles><profile><id>quality</id>$generatedQualityBuild</profile></profiles>\n');
+  final profiles =
+      project.getElement('profiles') ?? XmlElement(XmlName('profiles'));
+  if (profiles.findElements('profile').any(
+      (profile) => profile.getElement('id')?.innerText.trim() == 'quality')) {
+    throw const ProjectGenerationException('POM 已包含 quality profile，拒绝重复注入。');
+  }
+  if (profiles.parent == null) project.children.add(profiles);
+  final quality = XmlDocument.parse(
+      '<profile><id>quality</id>$generatedQualityBuild</profile>');
+  profiles.children.add(quality.rootElement.copy());
+  return document.toXmlString(pretty: true, indent: '  ') + '\n';
 }

@@ -1780,18 +1780,18 @@ String _materialReadme(ServiceAssemblyPlan plan) {
 
 /// 运行工程与显式装配验证共用相同Java依赖，不能用测试替身覆盖实际来源。
 String serviceProjectPom(RepositorySourceSnapshot snapshot) {
-  var pom = networkProjectPom(snapshot,
-      hasHandler: true, artifactId: 'service-project');
   final gson = snapshot.externalDependencies
       .where((d) => d.group == 'com.google.code.gson' && d.artifact == 'gson');
   if (gson.any((d) => d.version != '2.13.2')) {
     throw const ProjectGenerationException('运行协议与来源的JSON依赖版本冲突。');
   }
-  if (gson.isEmpty) {
-    pom = pom.replaceFirst('<dependencies>',
-        '<dependencies><dependency><groupId>com.google.code.gson</groupId><artifactId>gson</artifactId><version>2.13.2</version></dependency>');
-  }
-  return pom;
+  // 只有所选模块没有引入 Gson 时，应用的 JSON 协议才需要补充直接依赖。
+  return networkProjectPom(snapshot,
+      hasHandler: true,
+      artifactId: 'service-project',
+      applicationDependencies: gson.isEmpty
+          ? '<dependency><groupId>com.google.code.gson</groupId><artifactId>gson</artifactId><version>2.13.2</version></dependency>'
+          : '');
 }
 
 String _capabilityReadme(ServiceAssemblyPlan plan) {

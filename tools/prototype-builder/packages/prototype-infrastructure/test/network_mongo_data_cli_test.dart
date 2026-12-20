@@ -31,7 +31,8 @@ void main() {
     Future<ProcessResult> run(List<String> args) => Process.run(
         Platform.resolvedExecutable,
         ['run', 'tool/generate_network_mongo_data.dart', ...args]);
-    expect((await run([source, first, 'both'])).exitCode, 0);
+    final generated = await run([source, first, 'both']);
+    expect(generated.exitCode, 0, reason: generated.stderr.toString());
     final blueprint = '$first/blueprint.json';
     for (final selection in ['tcp', 'tcp,tcp', 'tcp,udp']) {
       final output = '${root.path}/reject-${selection.replaceAll(',', '-')}';
@@ -40,7 +41,8 @@ void main() {
       expect(await Directory(output).exists(), isFalse);
     }
     final second = '${root.path}/second';
-    expect((await run([source, second, 'both', blueprint])).exitCode, 0);
+    final imported = await run([source, second, 'both', blueprint]);
+    expect(imported.exitCode, 0, reason: imported.stderr.toString());
     for (final relative in [
       'blueprint.json',
       'pom.xml',

@@ -17,7 +17,28 @@ import java.util.function.Consumer;
 import java.util.List;
 import java.util.Objects;
 
-/** Explicit, single-use composition root. No classpath discovery or component construction in install/diagnose. */
+/**
+ * 显式装配运行时。组合器由单个装配线程使用，安装和诊断都不会扫描类路径或执行组件工厂。
+ * 调用 {@link #build()} 后，即使构建失败，也需要新建组合器。
+ *
+ * <p>例如，集成测试想固定时间时，在组合根替换同一个能力键，使用时钟的组件无需改动。</p>
+ * <pre>{@code
+ * var clock = ComponentKey.single("app.clock", java.time.Clock.class);
+ * var defaults = RuntimeModule.value(ComponentId.of("defaults.clock"), clock, java.time.Clock.systemUTC());
+ * var fixed = java.time.Clock.fixed(java.time.Instant.EPOCH, java.time.ZoneOffset.UTC);
+ * var composition = RuntimeComposition.builder(RuntimeProfile.local())
+ *         .install(defaults)
+ *         .replace(clock, fixed);
+ * try (var runtime = composition.build()) {
+ *     runtime.start();
+ *     assert runtime.require(clock).instant().equals(java.time.Instant.EPOCH);
+ * }
+ * }</pre>
+ *
+ * <p>直接传入的值由调用方负责关闭。值实现了 {@link group.zn.zero.core.lifecycle.Lifecycle} 时，
+ * 运行时仍会调用其启动和停止方法。需要框架创建并关闭资源时，使用 {@link RuntimeModule#component}
+ * 声明延迟工厂。</p>
+ */
 public final class RuntimeComposition {
     private final List<RuntimeModule> modules = new ArrayList<>();
     private final List<RuntimeComponentProvider> providers = new ArrayList<>();

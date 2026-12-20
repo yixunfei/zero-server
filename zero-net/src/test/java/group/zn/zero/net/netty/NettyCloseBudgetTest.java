@@ -10,10 +10,14 @@ import group.zn.zero.net.ConnectionListener;
 import group.zn.zero.net.ServerOptions;
 import group.zn.zero.net.error.NetErrorCode;
 import group.zn.zero.protocol.codec.ZeroBinaryFrameCodec;
+import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.DefaultChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.concurrent.Future;
+import io.netty.util.concurrent.GenericFutureListener;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -180,6 +184,34 @@ class NettyCloseBudgetTest {
                 channel.finishAndReleaseAll();
             }
             assertFalse(io.snapshot().closing());
+        }
+    }
+
+    /** EmbeddedChannel 可在 close 返回之前完成关闭，此后自有事件循环也可能已经退出。 */
+    @Test void observesListenerBeforeSynchronousCloseCanShutDownIo() throws Exception {
+        var resources = new NettyServerResources(OPTIONS, null, 3000);
+        var listener = new EmbeddedChannel() {
+            private boolean registeredWhileOpen;
+            private final DefaultChannelPromise observed = new DefaultChannelPromise(this) {
+                @Override public ChannelPromise addListener(
+                        final GenericFutureListener<? extends Future<? super Void>> callback) {
+                    registeredWhileOpen = !isDone();
+                    return super.addListener(callback);
+                }
+            };
+            {
+                super.closeFuture().addListener(done -> observed.trySuccess());
+            }
+            @Override public ChannelFuture closeFuture() { return observed; }
+        };
+        try {
+            resources.bind(listener.newSucceededFuture());
+            resources.close();
+            resources.termination().get(3, TimeUnit.SECONDS);
+            assertFalse(listener.isOpen());
+            assertTrue(listener.registeredWhileOpen);
+        } finally {
+            listener.finishAndReleaseAll();
         }
     }
 

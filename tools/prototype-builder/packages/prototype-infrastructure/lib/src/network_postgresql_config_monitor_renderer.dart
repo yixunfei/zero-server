@@ -43,10 +43,9 @@ class NetworkPostgresqlConfigMonitorProjectRenderer
       file(
           'pom.xml',
           withGeneratedQualityProfile(networkProjectPom(snapshot,
-                  hasHandler: true,
-                  artifactId: 'network-handler-postgresql-config-monitor')
-              .replaceFirst('</dependencies>',
-                  '$postgresqlLoggingDependencies</dependencies>'))),
+              hasHandler: true,
+              artifactId: 'network-handler-postgresql-config-monitor',
+              applicationDependencies: postgresqlLoggingDependencies))),
       dataFiles.first,
       file('README.md',
           '$networkPostgresqlConfigMonitorReadme\n$runtimeDesignReadme'),

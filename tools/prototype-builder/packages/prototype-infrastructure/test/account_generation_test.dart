@@ -55,7 +55,18 @@ void main() {
     expect(room, isNot(contains('OPPONENT_RECONNECTING')));
     final manifest =
         jsonDecode(files['reports/repository-source.json']!) as Map;
-    expect((manifest['externalDependencies'] as List).length, 5);
+    final dependencies = manifest['externalDependencies'] as List;
+    expect(dependencies, hasLength(6));
+    final jna = dependencies.singleWhere((d) => d['artifactId'] == 'jna');
+    expect(jna['optional'], isTrue);
+    final compiled = XmlDocument.parse(files['pom.xml']!)
+        .rootElement
+        .getElement('dependencies')!
+        .findElements('dependency')
+        .singleWhere((d) => d.getElement('artifactId')?.innerText == 'jna');
+    expect(compiled.getElement('groupId')?.innerText, 'net.java.dev.jna');
+    expect(compiled.getElement('version')?.innerText, jna['version']);
+    expect(compiled.getElement('optional')?.innerText, 'true');
     expect(
         (manifest['modules'] as List)
             .any((module) => (module as Map)['id'] == 'zero-data-json'),

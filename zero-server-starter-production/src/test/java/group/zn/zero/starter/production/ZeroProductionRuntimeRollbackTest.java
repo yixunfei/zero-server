@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import group.zn.zero.core.config.MapZeroConfig;
 import group.zn.zero.core.lifecycle.AbstractLifecycle;
@@ -23,14 +24,83 @@ import group.zn.zero.runtime.production.ZeroProductionRuntime;
 import group.zn.zero.starter.LocalRuntime;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** {@link ZeroProductionRuntime} 的安全失败归因与 single-use 委托契约测试。 */
 class ZeroProductionRuntimeRollbackTest {
 
     private static final String SECRET = "PAF1-RUNTIME-ROLLBACK-SECRET-SENTINEL";
+
+    /** 门面须在等待串行锁之前拒绝组件回调中的重复启动。 */
+    @Test
+    void callbackCanReenterProductionFacadeWithoutBlockingLifecycle() {
+        var ref = new AtomicReference<ZeroProductionRuntime>();
+        var lifecycle = new AbstractLifecycle() {
+            @Override protected void doStart() {
+                var failure = assertThrows(ProductionAdapterException.class, ref.get()::start);
+                assertSame(ProductionAdapterErrorCode.RUNTIME_REUSE_REJECTED, failure.errorCode());
+            }
+
+            @Override protected void doStop() {
+                var failure = assertThrows(ProductionAdapterException.class, ref.get()::start);
+                assertSame(ProductionAdapterErrorCode.RUNTIME_REUSE_REJECTED, failure.errorCode());
+            }
+        };
+        try (var runtime = runtimeWith(lifecycle, List.of())) {
+            ref.set(runtime);
+            runtime.start();
+            assertEquals(RuntimeState.RUNNING, runtime.runtimeState());
+            runtime.stop();
+            assertEquals(RuntimeState.STOPPED, runtime.runtimeState());
+        }
+    }
+
+    /** 自定义委托没有内置串行化时，关闭仍须等到已经进入的启动退出。 */
+    @Test
+    void customDelegateStillReceivesSerializedLifecycleCalls() throws Exception {
+        var starting = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var closing = new CountDownLatch(1);
+        var closed = new CountDownLatch(1);
+        var delegate = (GameRuntime) Proxy.newProxyInstance(GameRuntime.class.getClassLoader(),
+                new Class<?>[] {GameRuntime.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "start" -> {
+                            starting.countDown();
+                            assertTrue(release.await(5, TimeUnit.SECONDS));
+                        }
+                        case "close" -> closed.countDown();
+                        default -> throw new AssertionError(method.getName());
+                    }
+                    return null;
+                });
+        var runtime = new ZeroProductionRuntime("production", delegate, List.of());
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var start = executor.submit(runtime::start);
+            assertTrue(starting.await(2, TimeUnit.SECONDS));
+            var close = executor.submit(() -> {
+                closing.countDown();
+                runtime.close();
+            });
+            try {
+                assertTrue(closing.await(2, TimeUnit.SECONDS));
+                assertFalse(closed.await(100, TimeUnit.MILLISECONDS));
+            } finally {
+                release.countDown();
+            }
+            start.get(2, TimeUnit.SECONDS);
+            close.get(2, TimeUnit.SECONDS);
+            assertEquals(0, closed.getCount());
+            assertThrows(ProductionAdapterException.class, runtime::start);
+        }
+    }
 
     @Test
     void neutralStartFailureShouldMapToSafeProductionFailure() {

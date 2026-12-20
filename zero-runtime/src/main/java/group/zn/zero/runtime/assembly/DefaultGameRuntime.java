@@ -23,11 +23,13 @@ import group.zn.zero.runtime.spi.ComponentContribution;
 import group.zn.zero.runtime.spi.RuntimeDeadline;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -75,6 +77,11 @@ final class DefaultGameRuntime implements GameRuntime {
 
     @Override
     public void start() {
+        // 外层操作持有锁并等待组件回调。回调再次启动同一实例时不能反过来等待这把锁。
+        // 两个首次请求仍可能同时看到 BUILT，锁内的单次启动检查必须保留。
+        if (runtimeState != RuntimeState.BUILT) {
+            throw reuseFailure();
+        }
         lifecycleOperation.lock();
         try {
             RuntimeDeadline startupDeadline;
@@ -223,24 +230,25 @@ final class DefaultGameRuntime implements GameRuntime {
 
     @Override
     public RuntimeHealthSnapshot healthSnapshot() {
-        RuntimeHealthSnapshot recorded = tracker.healthSnapshot();
-        var health = new java.util.ArrayList<>(recorded.components());
+        var health = new ArrayList<RuntimeHealthSnapshot.ComponentHealth>();
+        RuntimeState sampledState = tracker.appendProbeResults(components, health);
+        // 探针与动态源的阶段在装配时已校验互斥。动态源只追加一次，且不能在报告锁内调用。
         for (BuiltComponent component : components) {
             component.contribution().healthSnapshots().forEach((phase, source) -> {
-                health.removeIf(item -> item.componentId().equals(component.componentId()) && item.phase() == phase);
-                HealthResult result;
-                try {
-                    result = Objects.requireNonNull(source.get(), "health snapshot");
-                } catch (RuntimeException failure) {
-                    result = new HealthResult(HealthStatus.UNHEALTHY, "health-snapshot-failed");
-                }
-                if (recorded.runtimeState() != RuntimeState.RUNNING) {
-                    result = new HealthResult(HealthStatus.UNKNOWN, "runtime-not-running");
-                }
+                HealthResult result = sampledState == RuntimeState.RUNNING
+                        ? readHealth(source) : new HealthResult(HealthStatus.UNKNOWN, "runtime-not-running");
                 health.add(new RuntimeHealthSnapshot.ComponentHealth(component.componentId(), phase, result));
             });
         }
-        return new RuntimeHealthSnapshot(recorded.runtimeState(), Instant.now(), health);
+        return new RuntimeHealthSnapshot(sampledState, Instant.now(), health);
+    }
+
+    private HealthResult readHealth(final Supplier<HealthResult> source) {
+        try {
+            return Objects.requireNonNull(source.get(), "health snapshot");
+        } catch (RuntimeException failure) {
+            return new HealthResult(HealthStatus.UNHEALTHY, "health-snapshot-failed");
+        }
     }
 
     private void startComponent(

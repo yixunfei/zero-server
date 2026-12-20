@@ -64,6 +64,24 @@ class InMemoryCrudRepositoryTest {
         assertTrue(page.nextCursor() != null && !page.nextCursor().isBlank());
     }
 
+    /** 分页保持插入顺序，翻页时不暴露仓库内部视图。 */
+    @Test
+    void pagesPreserveOrderAndStayStableAcrossDeletes() {
+        var repository = new InMemoryCrudRepository<String, TestEntity>();
+        for (String id : List.of("c", "b", "a")) {
+            repository.save(new TestEntity(id, 0, "original")).toCompletableFuture().join();
+        }
+        var middle = repository.findPage(new PageRequest(1, 1)).toCompletableFuture().join();
+        var last = repository.findPage(new PageRequest(Integer.parseInt(middle.nextCursor()), Integer.MAX_VALUE))
+                .toCompletableFuture().join();
+        repository.deleteById("b").toCompletableFuture().join();
+        assertEquals(List.of(new TestEntity("b", 1, "original")), middle.items());
+        assertThrows(UnsupportedOperationException.class, () -> middle.items().clear());
+        assertEquals(List.of(new TestEntity("a", 1, "original")), last.items());
+        assertNull(last.nextCursor());
+        assertEquals(3L, last.total());
+    }
+
     /** 分页结束位置计算不能因 offset 与 limit 相加溢出而返回非法范围。 */
     @Test
     void repositoryShouldHandleLargePageBoundsWithoutIntegerOverflow() {

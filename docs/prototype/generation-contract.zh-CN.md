@@ -8,6 +8,12 @@
 
 装配结果决定外部材料键、构建和启动步骤。测试配置预检只检查必填键，隔离服务仍需实际运行。旧输入、冲突恢复、命令和复验见[0.x 迁移说明](../migrations/20261214-builder-workbench.zh-CN.md)。
 
+## 2026-12-13 生成工程的依赖与业务扩展
+
+工程使用所选源码时，生成器核对直接依赖的版本、来源属性、可选标记和传递排除规则。同一坐标声明冲突时停止生成。源码依赖写入应用的直接依赖区，保留配方自己的依赖管理、插件和其他 profile。生成 Redis 文档工程时，驱动诊断由应用提供日志绑定，随应用记录在 `reports/data-domain-implementation.json`。
+
+服务工程可参照生成的 `ServiceBusiness` 示例，在自己的包中编写业务实现并通过 `ServiceApplication.forLocal` 注入。工厂提供的资源由应用管理。更新框架源码后请先核对来源差异，再生成并复跑工程测试。升级步骤见[0.x 迁移说明](../migrations/20261213-scaffold-runtime-review.zh-CN.md)。
+
 新建跨进程 HTTPS POST 关系时，画板与 CLI 可直接选择已声明的只读提供端口。签名材料、TLS 身份与信任由部署提供，生成的操作类供业务调用与注入。旧关系迁移和回放输入见 [HTTPS 操作契约](../migrations/20261202-https-operation-selection.zh-CN.md)。
 
 ## 2026-12-02 草稿保存与工程再生成

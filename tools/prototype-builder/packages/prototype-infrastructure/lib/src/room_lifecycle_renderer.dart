@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
+import 'repository_source_snapshot.dart' show repositoryNettyVersion;
 import 'room_server_java.dart';
 import 'room_server_test_java.dart';
 import 'room_admission_test_java.dart';
@@ -164,7 +165,7 @@ const _pomTemplate = '''<project xmlns="http://maven.apache.org/POM/4.0.0"
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <netty.version>4.2.19.Final</netty.version>
+    <netty.version>${repositoryNettyVersion}</netty.version>
     <jackson.version>2.22.4</jackson.version>
     <junit.version>6.1.3</junit.version>
   </properties>
@@ -910,7 +911,7 @@ const _verificationPlanTemplate = '''{
 const _dependencyLockTemplate = '''{
   "repository": "https://repo.maven.apache.org/maven2/",
   "direct": [
-    {"coordinate": "io.netty:netty-codec-http:4.2.19.Final", "bom": "io.netty:netty-bom:4.2.19.Final", "license": "Apache-2.0", "sha256": "7c28809a4f527746fbce2369f5ac5d5fcef45cfe9da21aa3dd9d3f6bdf00cbe0"},
+    {"coordinate": "io.netty:netty-codec-http:${repositoryNettyVersion}", "bom": "io.netty:netty-bom:${repositoryNettyVersion}", "license": "Apache-2.0", "sha256": "7c28809a4f527746fbce2369f5ac5d5fcef45cfe9da21aa3dd9d3f6bdf00cbe0"},
     {"coordinate": "com.fasterxml.jackson.core:jackson-databind:2.22.4", "bom": "com.fasterxml.jackson:jackson-bom:2.22.4", "license": "Apache-2.0", "sha256": "d4cbf8947087f305869826801913abdc50735a1fab2074a1993e7bc67ca974a3"},
     {"coordinate": "org.junit.jupiter:junit-jupiter:6.1.3", "scope": "test", "license": "EPL-2.0", "sha256": "6b0a14075c74221de53047e363860b7d19fce802bebc152df2c35c4089c6c379"}
   ],

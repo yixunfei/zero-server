@@ -4,7 +4,7 @@ import 'foundation_sources.dart';
 /// 本机 GM 组合根所需的完整 Java 源码闭包；不包含 Kafka、数据库或部署插件。
 const gmMaintenanceRepositoryModules = [
   foundationCore,
-  RepositoryModule('zero-protocol', ['zero-core']),
+  protocolRepositoryModule,
   ...networkRuntimeRepositoryModules,
   foundationMonitor,
   foundationLog,

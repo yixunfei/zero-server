@@ -476,7 +476,24 @@ const serviceBusinessJava = r'''package group.zn.zero.prototype;
 
 import com.google.gson.JsonObject;
 
-/** 可替换业务端口；调用者身份已由入口验证，线程安全实现不得阻塞IO线程或记录请求秘密。 @author zn */
+/**
+ * 业务入口。远端主体来自认证，本地同步调用使用固定主体 {@code local}。
+ * 实现可能被并发调用，不要从请求字段推断身份，也不要记录请求中的秘密。
+ *
+ * <p>单个本地职责的接入示例。将下列代码放在自己的包中，保留生成的默认实现。
+ * 如果选了多个职责，可在工厂中按 serviceId 分配不同实现。</p>
+ * <pre>{@code
+ * try (var app = ServiceApplication.forLocal(settings, serviceId -> resources ->
+ *         (subject, request) -> {
+ *             var reply = new JsonObject();
+ *             reply.addProperty("service", serviceId);
+ *             return reply;
+ *         })) {
+ *     // 在此使用 app。工厂借用的 resources 由框架统一关闭。
+ * }
+ * }</pre>
+ * @author zn
+ */
 @FunctionalInterface
 public interface ServiceBusiness {
     /** 处理单次业务；远端运行于受管业务域，本地在调用线程。不自动重试；异常对外隐藏载荷。 */

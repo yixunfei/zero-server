@@ -40,10 +40,9 @@ class NetworkPostgresqlMonitorProjectRenderer implements ProjectRendererPort {
       file(
           'pom.xml',
           withGeneratedQualityProfile(networkProjectPom(snapshot,
-                  hasHandler: true,
-                  artifactId: 'network-handler-postgresql-monitor')
-              .replaceFirst('</dependencies>',
-                  '$postgresqlLoggingDependencies</dependencies>'))),
+              hasHandler: true,
+              artifactId: 'network-handler-postgresql-monitor',
+              applicationDependencies: postgresqlLoggingDependencies))),
       dataFiles.first,
       file(
           'README.md', '$networkPostgresqlMonitorReadme\n$runtimeDesignReadme'),

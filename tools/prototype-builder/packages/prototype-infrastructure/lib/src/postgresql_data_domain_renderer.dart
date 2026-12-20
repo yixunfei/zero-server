@@ -4,6 +4,7 @@ import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_catalog/prototype_catalog.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
+import 'repository_pom.dart';
 import 'repository_source_snapshot.dart';
 import 'json_document_acceptance_java.dart';
 import 'data_domain_design_files.dart';
@@ -126,19 +127,16 @@ class PostgresqlDataDomainProjectRenderer implements ProjectRendererPort {
     final roots = source.modules
         .map((item) => '<source>vendor/${item.id}/src/main/java</source>')
         .join();
-    final dependencies = source.externalDependencies
-        .map((item) => '<dependency><groupId>${item.group}</groupId>'
-            '<artifactId>${item.artifact}</artifactId><version>${item.version}</version></dependency>')
-        .join();
-    return '''<project xmlns="http://maven.apache.org/POM/4.0.0">
+    final pom = '''<project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>group.zn.zero.prototype</groupId><artifactId>postgresql-json-data-domain</artifactId><version>0.1.0-SNAPSHOT</version>
   <properties><maven.compiler.release>21</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
-  <dependencies>$dependencies</dependencies>
+  <dependencies></dependencies>
   <build><plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.1</version>
     <executions><execution><id>repository-sources</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals><configuration><sources>$roots</sources></configuration></execution></executions>
   </plugin><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.0</version></plugin></plugins></build>
 </project>''';
+    return withRepositoryDependencies(pom, source);
   }
 
   String _serviceSource(DataDomainGenerationPlan plan) {

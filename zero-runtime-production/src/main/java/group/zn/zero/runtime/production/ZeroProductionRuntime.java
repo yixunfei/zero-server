@@ -24,9 +24,15 @@ public final class ZeroProductionRuntime implements GameRuntime {
     private final String profile;
     private final GameRuntime delegate;
     private final List<ProductionAdapterDiagnostic> diagnostics;
-    private boolean startClaimed;
-    private boolean closeRequested;
+    /** 首次启动、停止或关闭都会用尽启动机会。只在门面锁内写入，供重入启动快速判断。 */
+    private volatile boolean startAvailable = true;
 
+    /**
+     * 包装已装配的运行时。门面串行调用委托的启动、停止和关闭方法。
+     * @param profile 配置方案名。
+     * @param delegate 底层运行时，生命周期请求应统一经过本门面。
+     * @param diagnostics 适配器诊断，按传入顺序复制列表。
+     */
     public ZeroProductionRuntime(
             final String profile,
             final GameRuntime delegate,
@@ -99,21 +105,24 @@ public final class ZeroProductionRuntime implements GameRuntime {
     }
 
     @Override
-    public synchronized void start() {
-        if (startClaimed || closeRequested) {
-            throw reuseFailure();
-        }
-        startClaimed = true;
-        try {
-            delegate.start();
-        } catch (RuntimeException | Error failure) {
-            throw startFailure(failure);
+    public void start() {
+        // 组件回调中的重复启动不能等待正在等待它的外层调用。
+        if (!startAvailable) throw reuseFailure();
+        synchronized (this) {
+            // 与 stop/close 共用锁，避免首次检查后另一个线程已先关闭自定义委托。
+            if (!startAvailable) throw reuseFailure();
+            startAvailable = false;
+            try {
+                delegate.start();
+            } catch (RuntimeException | Error failure) {
+                throw startFailure(failure);
+            }
         }
     }
 
     @Override
     public synchronized void stop() {
-        closeRequested = true;
+        startAvailable = false;
         try {
             delegate.stop();
         } catch (RuntimeException | Error failure) {
@@ -123,7 +132,7 @@ public final class ZeroProductionRuntime implements GameRuntime {
 
     @Override
     public synchronized void close() {
-        closeRequested = true;
+        startAvailable = false;
         try {
             delegate.close();
         } catch (RuntimeException | Error failure) {

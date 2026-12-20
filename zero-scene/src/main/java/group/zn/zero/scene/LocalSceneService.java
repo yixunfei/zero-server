@@ -48,56 +48,78 @@ public final class LocalSceneService implements SceneService, AutoCloseable {
     public LocalSceneService(final ActorScheduler actorScheduler) {
         ActorScheduler scheduler = Objects.requireNonNull(actorScheduler, "actorScheduler");
         this.actorGateway = new GameActorGateway(scheduler);
-        this.subscriptions = List.of(
-                scheduler.register(EnterSceneCommand.class, ActorHandler.sync((context, message) -> {
-                    EnterSceneCommand command = (EnterSceneCommand) message.payload();
-                    Map<Long, SceneEntityState> entities = scenes
-                            .computeIfAbsent(command.request().sceneId(), ignored -> new SceneState()).entities;
-                    SceneEntityState existing = entities.get(command.request().uid());
-                    SceneEntityState state = existing == null ? new SceneEntityState(
-                            command.request().uid(), command.request().sceneId(), new ScenePosition(0, 0)) : existing;
-                    entities.putIfAbsent(command.request().uid(), state);
-                    command.result().complete(state);
-                })),
-                scheduler.register(MoveCommand.class, ActorHandler.sync((context, message) -> {
-                    MoveCommand command = (MoveCommand) message.payload();
-                    Map<Long, SceneEntityState> entities = sceneEntities(command.request().sceneId());
-                    Optional<SceneEntityState> previous = Optional.ofNullable(entities.get(command.request().uid()));
-                    if (previous.isEmpty()) {
-                        command.result().completeExceptionally(group.zn.zero.core.error.ZeroException.of(SceneErrorCode.NOT_ENTERED));
-                        return;
-                    }
-                    SceneEntityState state = new SceneEntityState(
-                            command.request().uid(),
-                            command.request().sceneId(),
-                            command.request().position());
-                    entities.put(command.request().uid(), state);
-                    command.result().complete(new SceneMoveResult(previous, state));
-                })),
-                scheduler.register(LeaveSceneCommand.class, ActorHandler.sync((context, message) -> {
-                    LeaveSceneCommand command = (LeaveSceneCommand) message.payload();
-                    SceneState scene = scenes.get(command.request().sceneId());
-                    Map<Long, SceneEntityState> entities = scene == null ? null : scene.entities;
-                    SceneEntityState removed = entities == null ? null : entities.remove(command.request().uid());
-                    if (entities != null && entities.isEmpty()) {
-                        scenes.remove(command.request().sceneId(), scene);
-                    }
-                    command.result().complete(new SceneLeaveResult(
-                            command.request().sceneId(),
-                            command.request().uid(),
-                            removed != null,
-                            Optional.ofNullable(removed)));
-                })),
-                scheduler.register(QueryEntityCommand.class, ActorHandler.sync((context, message) -> {
-                    QueryEntityCommand command = (QueryEntityCommand) message.payload();
-                    command.result().complete(Optional.ofNullable(sceneEntities(command.sceneId())
-                            .get(command.uid())));
-                })),
-                scheduler.register(ListEntitiesCommand.class, ActorHandler.sync((context, message) -> {
-                    ListEntitiesCommand command = (ListEntitiesCommand) message.payload();
-                    command.result().complete(List.copyOf(sceneEntities(command.sceneId())
-                            .values()));
-                })));
+        List<ActorSubscription> acquired = new java.util.ArrayList<>();
+        try {
+            acquired.add(scheduler.register(EnterSceneCommand.class, ActorHandler.sync((context, message) -> {
+                EnterSceneCommand command = (EnterSceneCommand) message.payload();
+                Map<Long, SceneEntityState> entities = scenes
+                        .computeIfAbsent(command.request().sceneId(), ignored -> new SceneState()).entities;
+                SceneEntityState existing = entities.get(command.request().uid());
+                SceneEntityState state = existing == null ? new SceneEntityState(
+                        command.request().uid(), command.request().sceneId(), new ScenePosition(0, 0)) : existing;
+                entities.putIfAbsent(command.request().uid(), state);
+                command.result().complete(state);
+            })));
+            acquired.add(scheduler.register(MoveCommand.class, ActorHandler.sync((context, message) -> {
+                MoveCommand command = (MoveCommand) message.payload();
+                Map<Long, SceneEntityState> entities = sceneEntities(command.request().sceneId());
+                Optional<SceneEntityState> previous = Optional.ofNullable(entities.get(command.request().uid()));
+                if (previous.isEmpty()) {
+                    command.result().completeExceptionally(group.zn.zero.core.error.ZeroException.of(SceneErrorCode.NOT_ENTERED));
+                    return;
+                }
+                SceneEntityState state = new SceneEntityState(
+                        command.request().uid(),
+                        command.request().sceneId(),
+                        command.request().position());
+                entities.put(command.request().uid(), state);
+                command.result().complete(new SceneMoveResult(previous, state));
+            })));
+            acquired.add(scheduler.register(LeaveSceneCommand.class, ActorHandler.sync((context, message) -> {
+                LeaveSceneCommand command = (LeaveSceneCommand) message.payload();
+                SceneState scene = scenes.get(command.request().sceneId());
+                Map<Long, SceneEntityState> entities = scene == null ? null : scene.entities;
+                SceneEntityState removed = entities == null ? null : entities.remove(command.request().uid());
+                if (entities != null && entities.isEmpty()) {
+                    scenes.remove(command.request().sceneId(), scene);
+                }
+                command.result().complete(new SceneLeaveResult(
+                        command.request().sceneId(),
+                        command.request().uid(),
+                        removed != null,
+                        Optional.ofNullable(removed)));
+            })));
+            acquired.add(scheduler.register(QueryEntityCommand.class, ActorHandler.sync((context, message) -> {
+                QueryEntityCommand command = (QueryEntityCommand) message.payload();
+                command.result().complete(Optional.ofNullable(sceneEntities(command.sceneId())
+                        .get(command.uid())));
+            })));
+            acquired.add(scheduler.register(ListEntitiesCommand.class, ActorHandler.sync((context, message) -> {
+                ListEntitiesCommand command = (ListEntitiesCommand) message.payload();
+                command.result().complete(List.copyOf(sceneEntities(command.sceneId())
+                        .values()));
+            })));
+            this.subscriptions = List.copyOf(acquired);
+        } catch (RuntimeException | Error failure) {
+            // 构造失败后调用方拿不到服务实例，必须在此撤销已注册的处理器。
+            releaseSubscriptions(acquired, failure);
+            throw failure;
+        }
+    }
+
+    /** 只回收本服务持有的句柄，借用的调度器由组合根关闭。保留首个失败及后续清理错误。 */
+    private static void releaseSubscriptions(final List<ActorSubscription> handles, final Throwable primary) {
+        Throwable first = primary;
+        for (ActorSubscription handle : handles.reversed()) {
+            try {
+                handle.close();
+            } catch (RuntimeException | Error failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+        }
+        if (primary == null && first instanceof RuntimeException failure) throw failure;
+        if (primary == null && first instanceof Error failure) throw failure;
     }
 
     /**
@@ -211,7 +233,7 @@ public final class LocalSceneService implements SceneService, AutoCloseable {
      */
     @Override
     public void close() {
-        subscriptions.forEach(ActorSubscription::close);
+        releaseSubscriptions(subscriptions, null);
     }
 
     /** 仅在对应 Scene Lane 中读取；返回内部表或空表，不能跨 Lane 暴露。 */

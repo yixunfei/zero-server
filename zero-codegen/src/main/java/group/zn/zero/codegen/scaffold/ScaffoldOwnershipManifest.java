@@ -1,28 +1,35 @@
 package group.zn.zero.codegen.scaffold;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * 脚手架 ownership manifest 的只读解析与受控渲染。
  *
- * <p>该类型不依赖 JSON 库，只用受限的单行文件记录语法解析 {@code zero-scaffold.json} 的
- * {@code files} 数组，以便生成区/用户区的基线比较在零额外运行时依赖下进行。
- * manifest 自身在记录中的 hash 为空，避免自引用循环。</p>
+ * <p>归属记录必须完整且路径唯一。首次生成、迁移和升级共用同一份记录格式，
+ * 清单自身的摘要留空，避免循环引用。读入时拒绝重复字段和不完整的文件记录。</p>
  *
  * <p>线程安全性：实例不可变；解析与渲染方法均为纯函数。</p>
  *
@@ -37,19 +44,11 @@ public final class ScaffoldOwnershipManifest {
     /** manifest 自身 hash 留空的值。 */
     public static final String SELF_HASH = "";
 
-    /** 文件记录的受限语法：单行对象，四个必填字段。 */
-    private static final Pattern ENTRY = Pattern.compile(
-            "^\\s*\\{\\s*\"path\":\\s*\"([^\"]*)\",\\s*\"owner\":\\s*\"([^\"]*)\","
-                    + "\\s*\"template\":\\s*\"([^\"]*)\",\\s*\"sha256\":\\s*\"([0-9a-f]*)\"\\s*}\\s*,?\\s*$");
-    private static final Pattern SCHEMA_VERSION = Pattern.compile(
-            "\"ownershipSchemaVersion\":\\s*(\\d+)");
-    private static final Pattern GENERATOR_VERSION = Pattern.compile(
-            "\"generatorVersion\":\\s*\"([^\"]*)\"");
-    private static final Pattern TRANSACTION_POINTER = Pattern.compile(
-            "\"lastSuccessfulTransaction\":\\s*\"([^\"]*)\"");
-    private static final Pattern FILES_ARRAY = Pattern.compile(
-            "\"files\":\\s*\\[(.*?)\\n\\s*]", Pattern.DOTALL);
+    private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
+    private static final Set<String> ENTRY_FIELDS = Set.of("path", "owner", "template", "sha256");
 
+    /** 保留原项目和组件目录信息，迁移归属时不能丢掉原来的装配边界。 */
+    private final JsonObject metadata;
     private final int schemaVersion;
     private final String generatorVersion;
     private final String lastSuccessfulTransaction;
@@ -57,11 +56,13 @@ public final class ScaffoldOwnershipManifest {
     private final List<String> rejectedEntries;
 
     private ScaffoldOwnershipManifest(
+            final JsonObject metadata,
             final int schemaVersion,
             final String generatorVersion,
             final String lastSuccessfulTransaction,
             final Map<String, OwnedFile> files,
             final List<String> rejectedEntries) {
+        this.metadata = metadata;
         this.schemaVersion = schemaVersion;
         this.generatorVersion = generatorVersion;
         this.lastSuccessfulTransaction = lastSuccessfulTransaction;
@@ -79,39 +80,89 @@ public final class ScaffoldOwnershipManifest {
      * @return 解析结果；{@link #isUsable()} 为 false 表示缺少当前 schema 可用基线。
      */
     public static ScaffoldOwnershipManifest parse(final String content) {
-        String text = content == null ? "" : content;
-        int version = integer(text, SCHEMA_VERSION).orElse(0);
-        String generator = text(text, GENERATOR_VERSION);
-        String transaction = text(text, TRANSACTION_POINTER);
         Map<String, OwnedFile> entries = new LinkedHashMap<>();
+        JsonObject metadata = new JsonObject();
         List<String> rejected = new ArrayList<>();
-        Matcher block = FILES_ARRAY.matcher(text);
-        if (block.find()) {
-            for (String line : block.group(1).split("\\R")) {
-                if (line.isBlank() || !line.contains("\"path\"")) {
-                    continue;
+        int version = 0;
+        try (var reader = new JsonReader(new StringReader(content == null ? "" : content))) {
+            reader.setStrictness(Strictness.STRICT);
+            reader.beginObject();
+            Set<String> fields = new HashSet<>();
+            while (reader.hasNext()) {
+                String field = reader.nextName();
+                if (!fields.add(field)) {
+                    throw new IOException("duplicate field");
                 }
-                Matcher entry = ENTRY.matcher(line);
-                if (!entry.matches()) {
-                    rejected.add(line.trim());
-                    continue;
+                if (field.equals("files")) {
+                    reader.beginArray();
+                    while (reader.hasNext()) {
+                        OwnedFile file = readEntry(reader);
+                        if (entries.putIfAbsent(file.path(), file) != null) {
+                            rejected.add("duplicate:" + file.path());
+                        }
+                    }
+                    reader.endArray();
+                } else if (field.equals("ownershipSchemaVersion")) {
+                    if (reader.peek() != JsonToken.NUMBER) {
+                        throw new IOException("invalid version");
+                    }
+                    version = Integer.parseInt(reader.nextString());
+                    if (version < 1) rejected.add("invalid-version");
+                } else {
+                    metadata.add(field, JsonParser.parseReader(reader));
                 }
-                String path = entry.group(1);
-                if (!isSafeRelative(path) || !validOwner(entry.group(2)) || entry.group(3).isBlank()
-                        || (!path.equals(PATH) && !validHash(entry.group(4)))) {
-                    rejected.add(line.trim());
-                    continue;
-                }
-                if (entries.containsKey(path)) {
-                    rejected.add("duplicate:" + path);
-                    continue;
-                }
-                entries.put(path, new OwnedFile(path, entry.group(2), entry.group(3), entry.group(4)));
             }
-        } else if (!text.isBlank()) {
-            rejected.add("files-array-missing");
+            reader.endObject();
+            if (!fields.contains("files") || reader.peek() != JsonToken.END_DOCUMENT) {
+                rejected.add("invalid-manifest");
+            }
+        } catch (IOException | IllegalStateException | NumberFormatException | com.google.gson.JsonParseException invalid) {
+            // 不把损坏清单的原始内容带入日志，也不允许已读的前半部分单独参与升级。
+            rejected.add("invalid-manifest");
         }
-        return new ScaffoldOwnershipManifest(version, generator, transaction, entries, rejected);
+        return new ScaffoldOwnershipManifest(metadata, version, text(metadata, "generatorVersion"),
+                text(metadata, "lastSuccessfulTransaction"), entries, rejected);
+    }
+
+    private static OwnedFile readEntry(final JsonReader reader) throws IOException {
+        reader.beginObject();
+        Map<String, String> values = new LinkedHashMap<>();
+        while (reader.hasNext()) {
+            String key = reader.nextName();
+            if (!ENTRY_FIELDS.contains(key) || reader.peek() != JsonToken.STRING
+                    || values.putIfAbsent(key, reader.nextString()) != null) {
+                throw new IOException("invalid ownership field");
+            }
+        }
+        reader.endObject();
+        String path = values.get("path");
+        String hash = values.get("sha256");
+        String owner = values.get("owner");
+        if (values.size() != ENTRY_FIELDS.size() || !isSafeRelative(path) || !validOwner(owner)
+                || values.get("template").isBlank()
+                || (PATH.equals(path) ? !SELF_HASH.equals(hash) || !OwnedFile.OWNER_GENERATED.equals(owner)
+                        : !HASH.matcher(hash).matches())) {
+            throw new IOException("invalid ownership entry");
+        }
+        return new OwnedFile(path, owner, values.get("template"), hash);
+    }
+
+    private static String text(final JsonObject object, final String key) {
+        var value = object.get(key);
+        return value != null && value.isJsonPrimitive() ? value.getAsString() : "";
+    }
+
+    boolean matchesCatalog(final String catalogId) {
+        return !metadata.has("catalogId") || catalogId.equals(text(metadata, "catalogId"));
+    }
+
+    /** 仅替换归属版本和文件摘要，保留独立的 schemaVersion、catalogId 及工程配置。 */
+    String migrated(final List<OwnedFile> adopted) {
+        StringBuilder result = new StringBuilder("{\n");
+        metadata.entrySet().forEach(entry -> result.append("  ").append(json(entry.getKey()))
+                .append(": ").append(entry.getValue()).append(",\n"));
+        return result.append("  \"ownershipSchemaVersion\": ").append(CURRENT_SCHEMA_VERSION)
+                .append(",\n  \"files\": [\n").append(renderFilesArray(adopted)).append("\n  ]\n}\n").toString();
     }
 
     /**
@@ -170,17 +221,14 @@ public final class ScaffoldOwnershipManifest {
         return files;
     }
 
-    /** @return 无法解析或不被信任的记录行；调用方必须据此拒绝猜测覆盖。 */
+    /** @return 格式或归属校验失败的原因，调用方必须拒绝用不完整的清单覆盖文件。 */
     public List<String> rejectedEntries() {
         return rejectedEntries;
     }
 
     /** @return 是否存在可用作三路比较的完整基线（当前 schema、无被拒记录、hash 非空）。 */
     public boolean isUsable() {
-        if (schemaVersion < CURRENT_SCHEMA_VERSION || !rejectedEntries.isEmpty()) {
-            return false;
-        }
-        return files.values().stream().allMatch(entry -> entry.hasHashBaseline());
+        return migrationReason().isEmpty();
     }
 
     /** @return 需要迁移的原因；为空表示基线可直接使用。 */
@@ -191,9 +239,9 @@ public final class ScaffoldOwnershipManifest {
         if (schemaVersion == 0) {
             return Optional.of("manifest 缺少 ownershipSchemaVersion");
         }
-        if (schemaVersion < CURRENT_SCHEMA_VERSION) {
+        if (schemaVersion != CURRENT_SCHEMA_VERSION) {
             return Optional.of("ownershipSchemaVersion=" + schemaVersion
-                    + " 低于当前 " + CURRENT_SCHEMA_VERSION);
+                    + " 与当前版本不匹配，当前为 " + CURRENT_SCHEMA_VERSION);
         }
         if (!rejectedEntries.isEmpty()) {
             return Optional.of("存在 " + rejectedEntries.size() + " 条无法信任的 ownership 记录");
@@ -231,7 +279,7 @@ public final class ScaffoldOwnershipManifest {
     }
 
     /**
-     * 校验相对路径是否安全：拒绝绝对路径、盘符、空段与 {@code ..} 逃逸。
+     * 归属路径统一使用正斜杠，拒绝绝对路径、盘符、空段、事务目录与相对跳转。
      *
      * @param relative 相对路径文本。
      * @return 可安全解析到目标根目录内时返回 true。
@@ -240,11 +288,11 @@ public final class ScaffoldOwnershipManifest {
         if (relative == null || relative.isBlank()) {
             return false;
         }
-        String normalized = relative.replace('\\', '/');
-        if (normalized.startsWith("/") || normalized.contains(":")) {
+        if (relative.contains("\\") || relative.contains(":") || relative.indexOf('\0') >= 0
+                || relative.equalsIgnoreCase(".zero") || relative.regionMatches(true, 0, ".zero/", 0, 6)) {
             return false;
         }
-        for (String segment : normalized.split("/")) {
+        for (String segment : relative.split("/", -1)) {
             if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
                 return false;
             }
@@ -275,20 +323,6 @@ public final class ScaffoldOwnershipManifest {
         return OwnedFile.OWNER_GENERATED.equals(owner) || OwnedFile.OWNER_USER.equals(owner);
     }
 
-    private static boolean validHash(final String hash) {
-        return hash != null && hash.matches("[0-9a-f]{64}");
-    }
-
-    private static Optional<Integer> integer(final String text, final Pattern pattern) {
-        Matcher matcher = pattern.matcher(text);
-        return matcher.find() ? Optional.of(Integer.parseInt(matcher.group(1))) : Optional.empty();
-    }
-
-    private static String text(final String value, final Pattern pattern) {
-        Matcher matcher = pattern.matcher(value);
-        return matcher.find() ? matcher.group(1) : "";
-    }
-
     private static MessageDigest digest() {
         try {
             return MessageDigest.getInstance("SHA-256");
@@ -298,11 +332,7 @@ public final class ScaffoldOwnershipManifest {
     }
 
     private static String toHex(final byte[] digest) {
-        StringBuilder result = new StringBuilder(digest.length * 2);
-        for (byte value : digest) {
-            result.append(String.format(Locale.ROOT, "%02x", value));
-        }
-        return result.toString();
+        return HexFormat.of().formatHex(digest);
     }
 
     /**

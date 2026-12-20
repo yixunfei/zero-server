@@ -1,7 +1,12 @@
 package group.zn.zero.scene;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import group.zn.zero.actor.ActorMessage;
+import group.zn.zero.actor.handler.ActorHandler;
+import group.zn.zero.actor.scheduler.ActorScheduler;
+import group.zn.zero.actor.scheduler.ActorSubscription;
 import group.zn.zero.actor.scheduler.ExecutorActorScheduler;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,6 +17,34 @@ import org.junit.jupiter.api.Test;
 
 /** 多场景并发、同场景顺序、查询快照与空场景回收验证。 @author zn */
 class SceneLaneOwnershipTest {
+    /** 注册或注销阶段失败时，其他已取得的句柄也必须全部回收。 */
+    @Test void registrationAndCloseFailuresDoNotLeaveHandlersBehind() {
+        var failedRegister = new IllegalStateException("register");
+        var failedClose = new IllegalStateException("close");
+        var scheduler = new ActorScheduler() {
+            private int registered;
+            private boolean failRegistration = true;
+            @Override public ActorSubscription register(final Class<?> type, final ActorHandler handler) {
+                if (failRegistration && registered == 2) throw failedRegister;
+                registered++;
+                return () -> {
+                    if (--registered == 1) throw failedClose;
+                };
+            }
+            @Override public CompletableFuture<Void> dispatch(final ActorMessage message) {
+                throw new AssertionError("unexpected dispatch");
+            }
+        };
+        var failure = assertThrows(IllegalStateException.class, () -> new LocalSceneService(scheduler));
+        assertSame(failedRegister, failure);
+        assertEquals(0, scheduler.registered);
+        assertEquals(List.of(failedClose), List.of(failure.getSuppressed()));
+        scheduler.failRegistration = false;
+        var scenes = new LocalSceneService(scheduler);
+        assertSame(failedClose, assertThrows(IllegalStateException.class, scenes::close));
+        assertEquals(0, scheduler.registered);
+    }
+
     @Test void independentLanesPreservePrivateStateAndSnapshots() throws Exception {
         var workers = Executors.newFixedThreadPool(8);
         var scheduler = new ExecutorActorScheduler(workers);

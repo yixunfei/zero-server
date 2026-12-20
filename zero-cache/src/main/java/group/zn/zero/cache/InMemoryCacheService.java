@@ -27,6 +27,10 @@ import java.util.concurrent.atomic.LongAdder;
  * 与 {@link CacheLoadCoordinator} 语义一致，调用方应按限流信号处理。
  * 等待超时或取消会移除等待组，实际加载完成后才归还许可。
  *
+ * <p>例如给只读配置增加本地缓存时，可用 {@code cache.getOrLoad(id, repository::findById)}。
+ * 加载器以 {@code Optional.empty()} 完成时会写入负缓存，读取失败应以异常完成。多个调用可能共享同一等待结果，
+ * 单个调用方需要独立超时时，可对 {@code stage.toCompletableFuture().copy()} 设置超时。
+ *
  * @param <K> 缓存键类型。
  * @param <V> 缓存值类型。
  * @author zn
@@ -44,7 +48,7 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
     private final LinkedHashSet<K> insertionOrder = new LinkedHashSet<>();
 
     /**
-     * 淘汰锁，保证并发写入后容量不超过上限。
+     * 写入、淘汰与未命中后的加载登记共用此锁，命中读取不加锁，回源在锁外执行。
      */
     private final Object evictionLock = new Object();
 
@@ -60,8 +64,6 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
 
     /** 在途加载许可，独立于因显式更新而脱离单飞表的旧加载。 */
     private final Semaphore loadPermits;
-    /** 单飞登记与准入的线性化锁；仅 miss 注册使用，不在锁内回源或完成 future。 */
-    private final Object loadAdmissionLock = new Object();
 
     /**
      * 命中次数。
@@ -188,9 +190,12 @@ public class InMemoryCacheService<K, V> implements CacheService<K, V> {
         }
         missCount.increment();
         CompletableFuture<Optional<V>> future;
-        synchronized (loadAdmissionLock) {
+        synchronized (evictionLock) {
             CompletableFuture<Optional<V>> existing = loading.get(key);
             if (existing != null) return existing;
+            // 首次读取至登记之间，旧加载可能已经回填并退出单飞组，显式写入也可能完成。
+            CacheEntry<V> latest = validEntry(key);
+            if (latest != null) return CompletableFuture.completedFuture(latest.optionalValue());
             if (!loadPermits.tryAcquire()) {
                 throw ZeroException.of(CacheErrorCode.BACKPRESSURE_REJECTED,
                         "cache loader rejected by maxConcurrentLoads", null);

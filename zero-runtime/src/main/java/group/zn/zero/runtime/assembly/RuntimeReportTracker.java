@@ -9,10 +9,7 @@ import group.zn.zero.runtime.diagnostics.RuntimeAssemblyReport.FailureSummary;
 import group.zn.zero.runtime.diagnostics.RuntimePhaseOutcome;
 import group.zn.zero.runtime.health.HealthPhase;
 import group.zn.zero.runtime.health.HealthResult;
-import group.zn.zero.runtime.health.RuntimeHealthSnapshot;
 import group.zn.zero.runtime.health.RuntimeHealthSnapshot.ComponentHealth;
-import java.time.Instant;
-import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,13 +114,17 @@ final class RuntimeReportTracker {
                 Optional.ofNullable(failure));
     }
 
-    synchronized RuntimeHealthSnapshot healthSnapshot() {
-        List<ComponentHealth> health = new ArrayList<>();
-        statuses.forEach((id, status) -> status.healthPhases.stream()
-                .sorted()
-                .forEach(phase -> health.add(new ComponentHealth(
-                        id, phase, status.healthResults.getOrDefault(phase, HealthResult.unknown())))));
-        return new RuntimeHealthSnapshot(state, Instant.now(), health);
+    /** 在同一次采样中按装配顺序复制探针记录和运行状态，不为动态源生成待替换的占位记录。 */
+    synchronized RuntimeState appendProbeResults(
+            final List<BuiltComponent> components, final List<ComponentHealth> health) {
+        for (BuiltComponent component : components) {
+            for (HealthPhase phase : component.contribution().healthProbes().keySet()) {
+                HealthResult result = status(component.componentId()).healthResults.get(phase);
+                health.add(new ComponentHealth(component.componentId(), phase,
+                        result == null ? HealthResult.unknown() : result));
+            }
+        }
+        return state;
     }
 
     private MutableStatus status(final ComponentId id) {

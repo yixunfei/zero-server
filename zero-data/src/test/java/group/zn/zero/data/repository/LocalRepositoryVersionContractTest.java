@@ -22,6 +22,19 @@ import org.junit.jupiter.api.Test;
 
 /** 便利内存与标准 local 仓库共用的版本、删除和批量失败契约。 @author zn */
 class LocalRepositoryVersionContractTest {
+    /** 实体复制实现出错时，不允许把错误的主键或版本交给存储层。 */
+    @Test void invalidVersionCopiesCannotRedirectOrCorruptWrites() {
+        try (var factory = EnvelopeRepositoryFactory.inMemory(Runnable::run)) {
+            var standard = factory.create(RepositoryDefinition.of("versions", String.class, Entity.class, new Codec(), 1));
+            for (CrudRepository<String, Entity> repository : List.of(new InMemoryCrudRepository<String, Entity>(), standard)) {
+                assertFailure(DataErrorCode.INVALID_ENTITY, repository.save(new Entity("wrong-id", 0)));
+                assertFailure(DataErrorCode.INVALID_ENTITY, repository.saveAll(List.of(new Entity("wrong-version", 0))));
+                assertFailure(DataErrorCode.INVALID_ENTITY, repository.save(new Entity("missing-copy", 0)));
+                assertEquals(0L, repository.count().toCompletableFuture().join());
+            }
+        }
+    }
+
     /** 相同操作序列在两种实现上得到相同版本与错误分类。 */
     @Test void localImplementationsShareVersionAndBatchFailureSemantics() {
         try (var factory = EnvelopeRepositoryFactory.inMemory(Runnable::run)) {
@@ -54,8 +67,15 @@ class LocalRepositoryVersionContractTest {
     /** 最小不可变测试实体。 @param id 主键。 @param version CAS 版本。 @author zn */
     @ZeroDataObject(namespace = "contract", collection = "versions", schemaVersion = 1)
     public record Entity(@ZeroDataId String id, @ZeroDataVersion long version) implements VersionedEntity<String> {
-        /** 返回新版本快照；线程安全，不修改当前实体。 @param next 新版本。 @return 不可变实体。 */
-        @Override public Entity withVersion(final long next) { return new Entity(id, next); }
+        /** 按指定测试主键模拟错误副本，其他情况返回正常快照。 */
+        @Override public Entity withVersion(final long next) {
+            return switch (id) {
+                case "wrong-id" -> new Entity("other", next);
+                case "wrong-version" -> new Entity(id, next + 1);
+                case "missing-copy" -> null;
+                default -> new Entity(id, next);
+            };
+        }
     }
 
     /** 测试实体的二进制编码，编码不修改实体。 @author zn */

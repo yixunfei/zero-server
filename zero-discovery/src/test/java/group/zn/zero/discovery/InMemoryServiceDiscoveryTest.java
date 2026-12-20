@@ -10,6 +10,51 @@ import org.junit.jupiter.api.Test;
 
 /** 验证内存注册表标识、摘除和分集群快照。 @author zn */
 class InMemoryServiceDiscoveryTest {
+    /** 同一次通知期间重启注册表，旧迭代器中的后续订阅也必须失效。 */
+    @Test void restartInsideListenerInvalidatesPendingSubscriptions() {
+        var registry = new InMemoryServiceDiscovery();
+        registry.start();
+        try {
+            var stale = new ArrayList<ServiceEvent>();
+            var current = new ArrayList<ServiceEvent>();
+            registry.subscribe(query("local"), event -> {
+                registry.stop();
+                registry.start();
+                registry.subscribe(query("local"), current::add);
+            });
+            registry.subscribe(query("local"), stale::add);
+
+            registry.register(instance("g", "id", "local"));
+            assertTrue(stale.isEmpty());
+            assertTrue(current.isEmpty());
+            registry.updateHealth("s", "g", "id", false);
+            assertTrue(stale.isEmpty());
+            assertEquals(1, current.size());
+            assertEquals(ServiceEventType.SNAPSHOT_CHANGED, current.getFirst().type());
+        } finally { registry.stop(); }
+    }
+
+    /** 全局监听器观察原事件，订阅者只收到按自身条件过滤的快照。 */
+    @Test void globalEventsAndHealthySnapshotsRetainDistinctSemantics() {
+        var registry = new InMemoryServiceDiscovery();
+        registry.start();
+        try {
+            var global = new ArrayList<ServiceEvent>();
+            var healthy = new ArrayList<ServiceEvent>();
+            registry.addListener(global::add);
+            registry.subscribe(query("local").withHealthyOnly(true), healthy::add);
+            var instance = instance("g", "id", "local");
+            registry.register(instance);
+            registry.updateHealth("s", "g", "id", false);
+            assertEquals(ServiceEventType.REGISTERED, global.getFirst().type());
+            assertEquals(ServiceEventType.HEALTH_CHANGED, global.getLast().type());
+            assertEquals(List.of(instance.withHealthy(false)), global.getLast().instances());
+            assertEquals(List.of(instance), healthy.getFirst().instances());
+            assertEquals(ServiceEventType.SNAPSHOT_CHANGED, healthy.getLast().type());
+            assertTrue(healthy.getLast().instances().isEmpty());
+        } finally { registry.stop(); }
+    }
+
     /** 同一实例改变集群时，两个集群都收到各自当前的完整快照。 */
     @Test void movingInstanceNotifiesOldAndNewCluster() {
         var registry = new InMemoryServiceDiscovery();
