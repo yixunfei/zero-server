@@ -9,6 +9,7 @@ import 'architecture_interface_fields.dart';
 import 'legacy_read_only_call_migration_dialog.dart';
 import 'relationship_endpoint_fields.dart';
 import 'service_call_editor.dart';
+import 'workbench_input.dart';
 
 /// 关系的暂存输入、提交区和滚动内容共享同一个生命周期。
 class ArchitectureRelationshipEditor extends StatefulWidget {
@@ -301,19 +302,15 @@ class ArchitectureRelationshipEditorState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (_error case final error?)
-                Text(error, style: TextStyle(color: theme.colorScheme.error)),
+              if (_error case final error?) WorkbenchNotice(error, error: true),
               if (_persistenceBlocked)
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    link == null
-                        ? '请先保存关系设置，或取消新建关系，再保存草稿或导出蓝图。'
-                        : '请先保存关系设置，或还原这次关系编辑，再保存草稿或导出蓝图。',
-                  ),
+                WorkbenchNotice(
+                  link == null
+                      ? '请先保存关系设置，或取消新建关系，再保存草稿或导出蓝图。'
+                      : '请先保存关系设置，或还原这次关系编辑，再保存草稿或导出蓝图。',
                 )
               else if (_edited && _error == null)
-                const Text('有未保存的关系设置'),
+                const WorkbenchNotice('有未保存的关系设置'),
               Wrap(
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,

@@ -12,6 +12,9 @@ import 'service_process_node_editor.dart';
 import 'service_process_move_dialog.dart';
 import 'service_state_editor.dart';
 import 'terminology.dart';
+import 'workbench_input.dart';
+import 'connection_options.dart';
+import 'preset_input.dart';
 
 /// 同一个类型化编辑器的展示分段；不改变模型、保存或装配判断。
 enum ServiceEditorSection { complete, responsibilities, capabilities, userData }
@@ -616,12 +619,18 @@ class _ServiceFieldsState extends State<ServiceFields> {
             TextField(
               key: const ValueKey('service-name'),
               controller: _name,
-              decoration: const InputDecoration(
-                labelText: '显示名称',
-                helperText: '改名不会改变已有引用。',
+              decoration: pendingInput(
+                context,
+                const InputDecoration(
+                  labelText: '显示名称',
+                  helperText: '改名不会改变已有引用。',
+                ),
+                pending: _name.text.trim().isEmpty,
               ),
               onChanged: (_) => _apply(current.location, current.features),
             ),
+            if (_error != null && _name.text.trim().isEmpty)
+              WorkbenchNotice(_error!, error: true),
             const SizedBox(height: 12),
             DropdownButtonFormField<ServiceRuntimeLocation>(
               key: ValueKey('service-location:${current.location.name}'),
@@ -761,11 +770,11 @@ class _ServiceFieldsState extends State<ServiceFields> {
               ],
             ),
         ],
-        if (_error != null)
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+        if (_error != null &&
+            (!editResponsibilities ||
+                _name.text.trim().isNotEmpty ||
+                current == null))
+          WorkbenchNotice(_error!, error: true),
         if (!userDataOnly)
           ExpansionTile(
             title: const Text('标识与引用详情'),
@@ -1171,26 +1180,34 @@ class _EndpointFieldsState extends State<_EndpointFields> {
             },
           ),
           if (!_kcp && security != null) Text(security.description),
-          TextField(
-            key: ValueKey('service-host:${widget.transport}'),
+          const SizedBox(height: 12),
+          PresetInput(
+            id: 'service-host:${widget.transport}',
             controller: _host,
+            options: listenAddresses,
+            requiredValue: true,
             decoration: InputDecoration(labelText: '$label 监听地址'),
             onChanged: (_) => _save(true),
           ),
-          TextField(
-            key: ValueKey('service-port:${widget.transport}'),
+          const SizedBox(height: 10),
+          PresetInput(
+            id: 'service-port:${widget.transport}',
             controller: _port,
+            options: listenerPorts,
+            requiredValue: true,
             decoration: InputDecoration(
-              labelText: _kcp ? 'TLS TCP 控制端口' : '$label 端口',
-              helperText: '0 仅表示由操作系统分配临时端口，不表示默认、关闭或无限。',
+                labelText: _kcp ? 'TLS TCP 控制端口' : '$label 端口',
+                helperText: '0 仅表示由操作系统分配临时端口，不表示默认、关闭或无限。',
             ),
             keyboardType: TextInputType.number,
             onChanged: (_) => _save(true),
           ),
           if (_kcp)
-            TextField(
-              key: const ValueKey('service-data-port:kcp'),
+            PresetInput(
+              id: 'service-data-port:kcp',
               controller: _dataPort,
+              options: listenerPorts,
+              requiredValue: true,
               decoration: const InputDecoration(labelText: 'UDP 数据端口'),
               keyboardType: TextInputType.number,
               onChanged: (_) => _save(true),
@@ -1200,11 +1217,7 @@ class _EndpointFieldsState extends State<_EndpointFields> {
           Text(
             '已有其他 $label 入口仍保留，请在入口详情中审查：${extra.map((e) => e.name).join('、')}。',
           ),
-        if (_error != null)
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+        if (_error != null) WorkbenchNotice(_error!, error: true),
       ],
     );
   }

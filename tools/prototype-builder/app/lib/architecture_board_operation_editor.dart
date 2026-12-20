@@ -3,6 +3,9 @@ import 'package:prototype_application/prototype_application.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
 import 'architecture_board_port_editor.dart';
+import 'contract_field_input.dart';
+import 'preset_input.dart';
+import 'workbench_input.dart';
 
 Future<void> editBoardOperations(
   BuildContext context,
@@ -189,7 +192,12 @@ Future<void> editBoardOperation(
       DropdownButtonFormField<ServiceOperationSemantics>(
         key: const ValueKey('board-operation-semantics'),
         initialValue: semantics,
-        decoration: const InputDecoration(labelText: '是否修改业务状态'),
+        decoration: pendingInput(
+          context,
+          const InputDecoration(labelText: '是否修改业务状态'),
+          pending: semantics == ServiceOperationSemantics.unspecified,
+          choice: true,
+        ),
         items: [
           for (final value in ServiceOperationSemantics.values)
             DropdownMenuItem(value: value, child: Text(value.label)),
@@ -262,13 +270,31 @@ Widget _input(
   ValueChanged<String> changed, {
   bool fields = false,
   String prefix = 'operation',
-}) => TextFormField(
-  key: ValueKey('board-$prefix-$key'),
-  initialValue: initial,
-  maxLines: fields ? 3 : 1,
-  decoration: InputDecoration(
-    labelText: label,
-    helperText: fields ? '每行 名称:text / integer / boolean' : null,
-  ),
-  onChanged: changed,
-);
+}) {
+  final id = 'board-$prefix-$key';
+  if (fields) {
+    return contractFieldInput(
+      id: id,
+      label: label,
+      initial: initial,
+      onChanged: changed,
+      section: key,
+    );
+  }
+  if (key == 'errors') {
+    return PresetInput(
+      id: id,
+      initial: initial,
+      decoration: InputDecoration(labelText: label),
+      options: contractErrors,
+      list: InputListFormat.codes,
+      onChanged: changed,
+    );
+  }
+  return requiredTextInput(
+    key: ValueKey(id),
+    label: label,
+    initial: initial,
+    onChanged: changed,
+  );
+}

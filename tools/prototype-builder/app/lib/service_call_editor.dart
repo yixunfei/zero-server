@@ -6,6 +6,7 @@ import 'architecture_board_operation_editor.dart';
 
 import 'relationship_endpoint_fields.dart';
 import 'service_material_fields.dart';
+import 'workbench_input.dart';
 
 /// 普通流程直接选择调用两端；显示与准入均使用共享链路事实。
 class ServiceCallEditor extends StatelessWidget {
@@ -543,10 +544,10 @@ class ServiceCallFieldsState extends State<ServiceCallFields> {
       autofocus: widget.focusBroker,
       initialValue: selected ?? (candidates.isEmpty ? '' : null),
       isExpanded: true,
-      decoration: InputDecoration(
+      decoration: pendingInput(context, InputDecoration(
         labelText: '此关系使用的 Kafka 集群',
         helperText: widget.focusBroker ? '选择此关系使用的 Kafka 节点' : null,
-      ),
+      ), pending: candidates.isNotEmpty && !candidates.containsKey(selected), choice: true),
       items: [
         if (candidates.isEmpty)
           const DropdownMenuItem(value: '', child: Text('保存时添加 Kafka 集群')),

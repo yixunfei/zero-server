@@ -370,7 +370,8 @@ class BoardEdge {
     this.interaction,
     this.members = const [],
   });
-  bool represents(String? selection) => id == selection || members.any((edge) => edge.id == selection);
+  bool represents(String? selection) =>
+      id == selection || members.any((edge) => edge.id == selection);
   String get visualId => dependency
       ? '$id:$source:$target'
       : leg == null
@@ -519,6 +520,7 @@ class BoardRelation {
 
 class BoardGraph {
   final List<BoardNode> nodes;
+  final List<Diagnostic> diagnostics;
   final List<BoardEdge> edges;
   final Map<String, Offset> positions;
   final Set<String> expandedServices;
@@ -538,6 +540,7 @@ class BoardGraph {
 
   BoardGraph._(
     this.nodes,
+    this.diagnostics,
     this.edges,
     this.positions,
     this.expandedServices,
@@ -655,6 +658,7 @@ class BoardGraph {
   /// 拖动、撤销布局等纯视图变更复用同一组关系及诊断。
   BoardGraph withLayout(BoardLayout layout) => BoardGraph._(
     nodes,
+    diagnostics,
     edges,
     _positions(nodes, layout, edges, useExpandedSize: true),
     layout.expandedServices,
@@ -675,6 +679,19 @@ class BoardGraph {
     BoardLayout layout, {
     ServiceAssemblyPlan? assembly,
   }) {
+    // 装配计划和生成准入可能同时报告同一问题，卡片只统计一次。
+    final seen = <(String, String, String, String, bool)>{};
+    issues = issues
+        .where(
+          (d) => seen.add((
+            d.code,
+            d.path,
+            d.explanation,
+            d.relatedIds.join('\u0000'),
+            d.blocking,
+          )),
+        )
+        .toList();
     final counts = <String, int>{};
     for (final object in graph.allObjects) {
       counts.update(object.id, (value) => value + 1, ifAbsent: () => 1);
@@ -788,11 +805,15 @@ class BoardGraph {
         ?edge.sourcePortRef,
         ?edge.targetPortRef,
       }) {
-        (byNode[node] ??= {}).putIfAbsent(edge.id, () => edge);
+        (byNode[node] ??= {}).putIfAbsent(
+          edge.dependency ? edge.visualId : edge.id,
+          () => edge,
+        );
       }
     }
     return BoardGraph._(
       nodes,
+      List.unmodifiable(issues),
       edges,
       _positions(nodes, layout, edges),
       layout.expandedServices,
@@ -992,7 +1013,11 @@ class BoardGraph {
         BoardSection.relationships: '出入口',
       },
       issues
-          .where((issue) => related.any((object) => _concerns(issue, object)))
+          .where(
+            (issue) =>
+                related.any((object) => _concerns(issue, object)) ||
+                children.any((child) => _concernsChild(issue, child)),
+          )
           .toList(),
       List.unmodifiable(children),
     );
@@ -1012,7 +1037,9 @@ class BoardGraph {
       true,
       true,
       ServiceKafkaBroker.isBroker(object)
-          ? clients.isEmpty ? 'Kafka · RPC 传输组件' : 'Kafka · 已绑定 ${clients.length} 个客户端 · 外部待验'
+          ? clients.isEmpty
+                ? 'Kafka · RPC 传输组件'
+                : 'Kafka · 已绑定 ${clients.length} 个客户端 · 外部待验'
           : type != null
           ? clients.isEmpty
                 ? '${type.label} · 规划'
@@ -1021,9 +1048,24 @@ class BoardGraph {
           ? 'PostgreSQL · 独立数据库'
           : '外部基础设施',
       const {},
-      issues.where((issue) => _concerns(issue, object)).toList(),
+      issues
+          .where(
+            (issue) =>
+                _concerns(issue, object) ||
+                children.any((child) => _concernsChild(issue, child)),
+          )
+          .toList(),
       List.unmodifiable(children),
     );
+  }
+
+  static bool _concernsChild(Diagnostic issue, BoardChild child) {
+    if (issue.relatedIds.contains(child.id)) return true;
+    final group = child.section == BoardSection.port
+        ? 'ports'
+        : 'moduleInstances';
+    final path = 'architecture.$group.${child.id}';
+    return issue.path == path || issue.path.startsWith('$path.');
   }
 
   static bool _concerns(Diagnostic issue, BlueprintObject object) =>

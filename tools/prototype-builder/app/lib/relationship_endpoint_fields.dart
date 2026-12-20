@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:prototype_domain/prototype_domain.dart';
 
+import 'workbench_input.dart';
+
 typedef RelationshipEnds = ({String? source, String? target});
 
 /// 关系编辑只需要唯一的服务器和已声明进程，避免每次输入都计算完整装配。
@@ -83,11 +85,11 @@ class RelationshipEndpointFields extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _choose('调用方', source, target, (value) {
+        _choose(context, '调用方', source, target, (value) {
           onChanged((source: value, target: target));
         }),
         const SizedBox(height: 12),
-        _choose('处理服务', target, source, (value) {
+        _choose(context, '处理服务', target, source, (value) {
           onChanged((source: source, target: value));
         }),
         Row(
@@ -112,6 +114,7 @@ class RelationshipEndpointFields extends StatelessWidget {
   }
 
   Widget _choose(
+    BuildContext context,
     String label,
     String? selected,
     String? other,
@@ -119,7 +122,12 @@ class RelationshipEndpointFields extends StatelessWidget {
   ) => DropdownButtonFormField<String>(
     initialValue: selected,
     isExpanded: true,
-    decoration: InputDecoration(labelText: label),
+    decoration: pendingInput(
+      context,
+      InputDecoration(labelText: label),
+      pending: !options.servers.containsKey(selected),
+      choice: true,
+    ),
     items: [
       if (selected != null && !options.servers.containsKey(selected))
         DropdownMenuItem(

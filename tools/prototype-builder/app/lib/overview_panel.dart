@@ -4,6 +4,70 @@ import 'package:prototype_domain/prototype_domain.dart';
 
 import 'blueprint_requirement_summary.dart';
 import 'workbench_appearance.dart';
+import 'workbench_panel_controls.dart';
+
+class WorkbenchOverview extends StatelessWidget {
+  final bool open;
+  final double width;
+  final double maxWidth;
+  final VoidCallback onToggle;
+  final ValueChanged<double> onResize;
+  final Widget child;
+
+  const WorkbenchOverview({
+    super.key,
+    required this.open,
+    required this.width,
+    required this.maxWidth,
+    required this.onToggle,
+    required this.onResize,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const toggleKey = ValueKey('workbench-toggle-overview');
+    if (!open) {
+      return WorkbenchPanelTab(
+        key: toggleKey,
+        label: '概览',
+        onPressed: onToggle,
+      );
+    }
+    final actual = width.clamp(252.0, maxWidth);
+    return SizedBox(
+      width: actual,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Padding(padding: const EdgeInsets.only(left: 12), child: child),
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            child: WorkbenchPanelDivider(
+              key: const ValueKey('workbench-resize-overview'),
+              width: actual,
+              label: '蓝图概览',
+              onResize: (v) => onResize(v.clamp(252.0, maxWidth)),
+              onReset: () => onResize(286),
+            ),
+          ),
+          Positioned(
+            top: 27,
+            right: 27,
+            child: IconButton(
+              key: toggleKey,
+              tooltip: '收起蓝图概览',
+              onPressed: onToggle,
+              icon: const Icon(Icons.last_page, size: 18),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// 右侧常驻概览：只显示当前蓝图的事实和下一步，不重复审查页的完整报告。
 class OverviewPanel extends StatelessWidget {
@@ -181,7 +245,7 @@ class OverviewPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: 64,
+          width: 86,
           child: Text(
             label,
             style: TextStyle(

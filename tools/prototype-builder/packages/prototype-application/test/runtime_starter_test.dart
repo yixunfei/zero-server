@@ -40,11 +40,41 @@ void main() {
     });
   }
 
+  test('三个协作和网关起点支持重复编辑，保留稳定关系和存储归属', () {
+    for (final starter in [
+      RuntimeStarter.workspace,
+      RuntimeStarter.sharedContent,
+      RuntimeStarter.browserGateway,
+    ]) {
+      final initial = starter.create(source);
+      final graph = initial.architecture;
+      final edited = starter.customize(initial,
+          entryName: '入口', workerName: '接收端', listeners: {'tcp'});
+      expect(edited.architecture.roles.map((role) => role.name), ['入口', '接收端']);
+      expect(
+          edited.architecture.endpoints.single.attributes['transport'], 'tcp');
+      expect(edited.architecture.links.single.toJson(),
+          graph.links.single.toJson());
+      expect(edited.architecture.dataDomains.map((d) => d.toJson()),
+          graph.dataDomains.map((d) => d.toJson()));
+      final restored = starter.customize(edited,
+          entryName: '再次编辑', listeners: starter.transports.toSet());
+      expect(restored.architecture.endpoints.map((e) => e.id),
+          unorderedEquals(graph.endpoints.map((e) => e.id)));
+      expect(ServiceAssemblyPlan.resolve(restored).valid, isTrue);
+      expect(() => starter.customize(initial, entryName: '入口', listeners: {}),
+          throwsA(isA<ProjectGenerationException>()));
+      expect(graph.roles.first.name, '接入服务');
+    }
+  });
+
   test('本地双缓存具有可独立配置的容量和稳定实例标识', () {
     final draft = RuntimeStarter.localCaches.create(source);
     const path = '${serviceLocalCacheParameterPrefix}maxEntries';
     final preview = const LocalCacheBatchEdit().preview(
-      draft, [RuntimeStarter.fastCacheId], {path: 64},
+      draft,
+      [RuntimeStarter.fastCacheId],
+      {path: 64},
     );
     final plan = ServiceAssemblyPlan.resolve(preview.accept(draft));
     expect(plan.valid, isTrue);
@@ -52,8 +82,12 @@ void main() {
     expect({
       for (final item in plan.localCacheModules)
         item.spec.id: item.configuration[path]!.value,
-    }, {RuntimeStarter.fastCacheId: 64, RuntimeStarter.referenceCacheId: 2048});
-    expect(preview.instances[RuntimeStarter.fastCacheId]!.before[path]!.value, 128);
+    }, {
+      RuntimeStarter.fastCacheId: 64,
+      RuntimeStarter.referenceCacheId: 2048
+    });
+    expect(preview.instances[RuntimeStarter.fastCacheId]!.before[path]!.value,
+        128);
   });
 
   test('scope-specific invalid and unknown values only mark the owning service',

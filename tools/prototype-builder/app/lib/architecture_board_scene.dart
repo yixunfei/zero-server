@@ -10,6 +10,8 @@ import 'package:prototype_domain/prototype_domain.dart';
 
 import 'architecture_board_minimap.dart';
 import 'architecture_board_model.dart';
+import 'architecture_board_node_style.dart';
+import 'architecture_board_shape.dart';
 import 'architecture_board_snap.dart';
 
 part 'architecture_board_edges.dart';
@@ -17,8 +19,10 @@ part 'architecture_board_edges.dart';
 /// 画板视口负责坐标换算、移动手势和拉线命中，提交时才改变设计历史。
 class ArchitectureBoardScene extends StatefulWidget {
   final BoardGraph graph;
-  /// 每次显式查找成功递增。再次选择同一个对象也需要定位。
+  /// 查找或整理选区时递增。即使选区没有变化也需要定位。
   final int locateRequest;
+  /// 只在定位请求变化时读取。查看单张卡片不会缩小当前选区。
+  final String? locateMember;
   /// 窄窗口中由浮动属性栏遮挡的宽度。
   final double rightInset;
   final BoardTarget? selected;
@@ -39,6 +43,8 @@ class ArchitectureBoardScene extends StatefulWidget {
   final ValueChanged<String> onArm;
   final void Function(Offset global, Offset scene) onOpenInsertMenu;
   final void Function(String node, Offset global)? onOpenNodeMenu;
+  final ValueChanged<BoardNode>? onQuickEdit;
+  final ValueChanged<BoardNode>? onNodeIssues;
   final void Function(
     BoardEdge edge,
     Offset global,
@@ -54,6 +60,7 @@ class ArchitectureBoardScene extends StatefulWidget {
     super.key,
     required this.graph,
     this.locateRequest = 0,
+    this.locateMember,
     this.rightInset = 0,
     required this.selected,
     required this.selectedNodes,
@@ -73,6 +80,8 @@ class ArchitectureBoardScene extends StatefulWidget {
     required this.onArm,
     required this.onOpenInsertMenu,
     this.onOpenNodeMenu,
+    this.onQuickEdit,
+    this.onNodeIssues,
     required this.onOpenEdgeMenu,
     this.onSelectOverlapping,
     this.onBrowseKind,
@@ -90,6 +99,8 @@ typedef _NodeVisual = ({
   bool expanded,
   bool fixed,
   bool selected,
+  bool related,
+  int relationCount,
   String? selectedChild,
   String? wireSource,
   bool armed,
@@ -99,6 +110,8 @@ typedef _NodeVisual = ({
   bool overview,
   bool distant,
 });
+
+enum _Framing { all, selection, manual }
 
 class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   static const _minScale = 0.025;
@@ -117,7 +130,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   final _keyboard = FocusNode(debugLabel: 'architecture canvas');
   final _viewportKey = GlobalKey();
   ({int pointer, Offset globalPosition})? _mouseDown;
-  ({Map<String, Offset> from, Map<String, Offset> at})? _moving;
+  ({String anchor, Map<String, Offset> from, Map<String, Offset> at})? _moving;
   Offset? _dragOrigin;
   bool _snapEnabled = false;
   BoardDragSnap? _snap;
@@ -210,9 +223,21 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         .difference(oldWidget.graph.expandedServices)
         .firstOrNull;
     final selected = widget.selected;
+    if (_framing == _Framing.selection &&
+        widget.selectedNodes.isEmpty &&
+        (selected == null || selected.id != oldWidget.selected?.id)) {
+      _framing = _Framing.manual;
+    }
     if (widget.locateRequest != oldWidget.locateRequest) {
       _afterLayout(() {
-        _centerSelection();
+        final member = widget.locateMember;
+        final rect = _baseRects[member];
+        if (rect != null && widget.selectedNodes.contains(member)) {
+          _framing = _Framing.manual;
+          _fitBounds(rect);
+        } else {
+          _centerSelection();
+        }
         if (widget.keepEditorFocus?.call() != true) _keyboard.requestFocus();
       });
     } else if (widget.graph.nodes.length > oldWidget.graph.nodes.length) {
@@ -242,6 +267,13 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       _afterLayout(() => _revealContainer(newlyExpanded));
     } else if (selected != oldWidget.selected && selected != null) {
       _afterLayout(_reveal);
+    } else if (_framing == _Framing.selection &&
+        !identical(widget.graph, oldWidget.graph) &&
+        widget.selectedNodes.any(
+          (id) => widget.graph.positions[id] != oldWidget.graph.positions[id],
+        )) {
+      // 撤销或重做批量排列后，原来的选区可能已经不在视口内。
+      _afterLayout(_refit);
     }
   }
 
@@ -324,7 +356,8 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       _transform.toScene(_viewport.globalToLocal(global));
 
   Size? _lastViewportSize;
-  bool _followViewport = true;
+  _Framing _framing = _Framing.all;
+  double _lastInset = 0;
 
   Size get _visibleSize {
     final size = _viewport.size;
@@ -354,7 +387,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   }
 
   void _startPan(ScaleStartDetails details) {
-    _followViewport = false;
+    _framing = _Framing.manual;
     final down = _mouseDown;
     if (down == null || details.pointerCount != 1) return;
     // 视口赢得手势后补上跨越识别阈值的位移。拖动节点或拉线时不会进入这里。
@@ -370,8 +403,14 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       );
   }
 
+  void _refit() {
+    if (_gestureActive) return;
+    if (_framing == _Framing.all) _fit();
+    if (_framing == _Framing.selection) _centerSelection();
+  }
+
   void _fit() {
-    _followViewport = true;
+    _framing = _Framing.all;
     final nodes = _bounds(_rects.values);
     if (nodes == null) {
       _center(_canvasOrigin + _viewport.size.center(Offset.zero), 1);
@@ -424,7 +463,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final rect = rects[widget.graph.nodeForTarget(id)?.id];
     if (rect == null) {
       final strokes = _baseStrokes.where((stroke) => stroke.edge.id == id);
-      final view = Offset.zero & _viewport.size;
+      final view = Offset.zero & _visibleSize;
       if (strokes.isNotEmpty &&
           !strokes.any(
             (stroke) => view.contains(
@@ -471,18 +510,19 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         }
       }
       if (bounds == null) return;
-      _followViewport = false;
+      _framing = _Framing.manual;
       _fitBounds(bounds);
       return;
     }
-    _followViewport = false;
+    // 显式定位的单个节点也应在缩窄窗口时避开浮动属性栏，手动平移缩放后停止跟随。
+    _framing = _Framing.selection;
     _revealSubgraph(selected);
   }
 
   void _revealContainer(String id) {
     final rect = _rects[id];
     if (rect == null) return;
-    final visible = (Offset.zero & _viewport.size).deflate(16);
+    final visible = (Offset.zero & _visibleSize).deflate(16);
     final box = MatrixUtils.transformRect(_transform.value, rect);
     if (visible.contains(box.topLeft) && visible.contains(box.bottomRight)) {
       return;
@@ -497,7 +537,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   void _zoom(double ratio) => _zoomTo(_transform.value.getMaxScaleOnAxis() * ratio);
 
   void _zoomTo(double scale) {
-    _followViewport = false;
+    _framing = _Framing.manual;
     _center(
       _transform.toScene(_visibleSize.center(Offset.zero)),
       scale.clamp(_minScale, _maxScale),
@@ -590,7 +630,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
               if (!ids.contains(entry.key)) entry.value,
           ])
         : null;
-    setState(() => _moving = (from: from, at: from));
+    setState(() => _moving = (anchor: node.id, from: from, at: from));
   }
 
   void _updateMove(DragUpdateDetails details) {
@@ -608,7 +648,11 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final delta = snap?.delta ?? clamped;
     setState(() {
       _snapGuides = snap?.guides ?? const [];
-      _moving = (from: move.from, at: _translated(move.from, delta));
+      _moving = (
+        anchor: move.anchor,
+        from: move.from,
+        at: _translated(move.from, delta),
+      );
     });
   }
 
@@ -663,7 +707,10 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       direction * (keys.isShiftPressed ? 10 : 1),
       _movementLimits(from.values),
     );
-    if (delta != Offset.zero) widget.onMove(_translated(from, delta));
+    if (delta != Offset.zero) {
+      if (_framing == _Framing.selection) _framing = _Framing.manual;
+      widget.onMove(_translated(from, delta));
+    }
     return KeyEventResult.handled;
   }
 
@@ -676,7 +723,10 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       _snap = null;
       _snapGuides = const [];
     });
-    if (!cancelled) widget.onMove(move.at);
+    if (!cancelled) {
+      if (_framing == _Framing.selection) _framing = _Framing.manual;
+      widget.onMove(move.at);
+    }
   }
 
   void _updateWire(String source, Offset position) {
@@ -761,10 +811,35 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     });
   }
 
+  void _selectAll() {
+    if (widget.keepEditorFocus?.call() == true) return;
+    final ids = {
+      for (final node in widget.graph.nodes)
+        if (node.unique) node.id,
+    };
+    if (ids.isNotEmpty) widget.onSelectNodes(ids);
+  }
+
+  void _quickEdit() {
+    if (widget.keepEditorFocus?.call() == true) return;
+    final id = widget.selected?.id;
+    final node = widget.graph.nodeForTarget(id);
+    if (node != null && node.canQuickEdit) {
+      widget.onQuickEdit?.call(node);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
       if (!_gestureActive) ...{
+        if (widget.onQuickEdit != null && widget.selectedNodes.isEmpty)
+          const SingleActivator(LogicalKeyboardKey.f2, includeRepeats: false): _quickEdit,
+        const SingleActivator(
+          LogicalKeyboardKey.keyA,
+          control: true,
+          includeRepeats: false,
+        ): _selectAll,
         const SingleActivator(LogicalKeyboardKey.digit0): _fit,
         const SingleActivator(LogicalKeyboardKey.keyF): _centerSelection,
         const SingleActivator(LogicalKeyboardKey.equal): () => _zoom(1.25),
@@ -835,13 +910,12 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   Widget _layoutEdgeViewport(BuildContext context, BoxConstraints constraints) {
     final size = constraints.biggest;
     if (_lastViewportSize != null &&
-        size != _lastViewportSize &&
-        _followViewport) {
-      _afterLayout(() {
-        if (_followViewport && _moving == null && _wire == null) _fit();
-      });
+        (size != _lastViewportSize || widget.rightInset != _lastInset) &&
+        _framing != _Framing.manual) {
+      _afterLayout(_refit);
     }
     _lastViewportSize = size;
+    _lastInset = widget.rightInset;
     if (!_denseScene) {
       _edgeViewport = null;
       return _viewportScene(context);
@@ -1091,7 +1165,7 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
                       viewport: viewport,
                       transform: _transform,
                       onCenter: (point) {
-                        _followViewport = false;
+                        _framing = _Framing.manual;
                         _center(point, _transform.value.getMaxScaleOnAxis());
                       },
                     ),
@@ -1235,7 +1309,8 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
     final owner = widget.graph.nodeForTarget(widget.selected?.id);
     final adjacent = owner == null
         ? const <String>{}
-        : {for (final edge in widget.graph.relationsOf(owner.id)) edge.id};
+        : {for (final edge in widget.graph.relationsOf(owner.id))
+            edge.dependency ? edge.visualId : edge.id};
     if (strokes.length < _edgeClipThreshold) {
       return CustomPaint(
         painter: _EdgePainter(
@@ -1313,6 +1388,24 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
   // 近景沿用连线的带余量裁剪区。跨区才更新可见集合，平移不必每帧重建。
   // 节点保留在固定分块里，避免展开列表在相邻节点进出视口时丢失滚动位置。
   Widget _objects(List<_Stroke> strokes, Map<String, Rect> rects) {
+    final ownerId = widget.graph.nodeForTarget(widget.selected?.id)?.id;
+    final relation = _relation(widget);
+    final related = <String>{};
+    if (ownerId != null || relation != null) {
+      final incident = <String>{
+        if (ownerId != null)
+          for (final edge in widget.graph.relationsOf(ownerId))
+            edge.dependency ? edge.visualId : edge.id,
+      };
+      for (final stroke in strokes) {
+        final edge = stroke.edge;
+        if (edge.represents(relation) || _nearby(edge, incident)) {
+          related.add(edge.source);
+          related.add(edge.target);
+        }
+      }
+      related.remove(ownerId);
+    }
     Widget layer(Rect? clip) {
       final selected = widget.selected?.id;
       final owner = widget.graph.nodeForTarget(selected);
@@ -1321,12 +1414,13 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
           clip.overlaps(rects[node.id]!) ||
           node == owner ||
           widget.graph.isExpanded(node.id) ||
-          widget.selectedNodes.contains(node.id) ||
-          _moving?.at.containsKey(node.id) == true ||
+          // 多选保留全部坐标。只常驻发起拖动的卡片，防止手势在视口外中断。
+          _moving?.anchor == node.id ||
           _wire?.source == node.id;
       if (clip != null) {
-        _edgeViews.removeWhere((_, entry) =>
-            !entry.selected && !clip.overlaps(entry.bounds));
+        _edgeViews.removeWhere(
+          (_, entry) => !entry.selected && !clip.overlaps(entry.bounds),
+        );
         _nodeViews.removeWhere((_, entry) => !include(entry.visual.node));
       }
       return Stack(
@@ -1334,13 +1428,16 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
           ..._sceneChunks('labels', [
             for (final stroke in strokes)
               if (_showLabel(stroke.edge) &&
-                  (clip == null || clip.overlaps(stroke.labelBounds) ||
+                  (clip == null ||
+                      clip.overlaps(stroke.labelBounds) ||
                       stroke.edge.represents(selected)))
                 _edgeLabel(stroke),
           ]),
           ..._sceneChunks('nodes', [
             for (final node in widget.graph.nodes)
-              include(node) ? _node(node, rects[node.id]!) : null,
+              include(node)
+                  ? _node(node, rects[node.id]!, related.contains(node.id))
+                  : null,
           ]),
         ],
       );
@@ -1406,14 +1503,22 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
 
   Offset? _wireStart(Map<String, Rect> rects, String source) {
     final owner = widget.graph.nodeForTarget(source);
-    final rect = rects[owner?.id];
+    if (owner == null) return null;
+    final rect = rects[owner.id];
     if (rect == null) return null;
-    if (!widget.graph.ports.containsKey(source)) return _port(rect);
+    if (!widget.graph.ports.containsKey(source)) {
+      final outline = BoardSilhouette.of(owner);
+      return _port(rect) -
+          Offset(
+            outline.inset,
+            outline == BoardSilhouette.terminal && !owner.hasPorts ? 11 : 0,
+          );
+    }
     final y = _visiblePortY(widget.graph, rect, source, _childOffsets);
     return Offset(rect.right - 21, y ?? rect.center.dy);
   }
 
-  Widget _node(BoardNode node, Rect rect) {
+  Widget _node(BoardNode node, Rect rect, bool related) {
     final ownsSelection = identical(
       widget.graph.nodeForTarget(widget.selected?.id),
       node,
@@ -1424,6 +1529,8 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
       expanded: widget.graph.isExpanded(node.id),
       fixed: widget.graph.fixedNodes.contains(node.id),
       selected: widget.selectedNodes.contains(node.id) || ownsSelection,
+      related: related,
+      relationCount: widget.graph.relationsOf(node.id).length,
       selectedChild: ownsSelection ? widget.selected?.id : null,
       wireSource: _wire?.source ?? widget.armedSource,
       armed: widget.armedSource == node.id,
@@ -1455,11 +1562,14 @@ class _ArchitectureBoardSceneState extends State<ArchitectureBoardScene> {
         fixed: visual.fixed,
         selectedChild: visual.selectedChild,
         selected: visual.selected,
+        related: visual.related,
+        relationCount: visual.relationCount,
         armed: visual.armed,
         candidate:
             widget.graph.nodeForTarget(visual.wireSource)?.canWireTo(node) ==
             true,
         onTap: () => _selectNode(node),
+        onIssues: () => widget.onNodeIssues?.call(node),
         onModule: (section) => widget.onSelect(boardTarget(section, node.id)),
         onToggleExpanded: visual.canExpand
             ? () => widget.onToggleExpanded!(node.id)
@@ -1680,9 +1790,12 @@ class _NodeCard extends StatelessWidget {
   final bool fixed;
   final String? selectedChild;
   final bool selected;
+  final bool related;
+  final int relationCount;
   final bool armed;
   final bool candidate;
   final VoidCallback onTap;
+  final VoidCallback onIssues;
   final ValueChanged<BoardSection> onModule;
   final VoidCallback? onToggleExpanded;
   final ValueChanged<BoardChild> onChild;
@@ -1713,9 +1826,12 @@ class _NodeCard extends StatelessWidget {
     required this.fixed,
     required this.selectedChild,
     required this.selected,
+    required this.related,
+    required this.relationCount,
     required this.armed,
     required this.candidate,
     required this.onTap,
+    required this.onIssues,
     required this.onModule,
     required this.onToggleExpanded,
     required this.onChild,
@@ -1743,95 +1859,161 @@ class _NodeCard extends StatelessWidget {
     final colors = theme.colorScheme;
     final needsRepair =
         !node.unique || node.issues.any((issue) => issue.blocking);
-    final kind = node.kafkaBroker
-        ? 'Kafka 集群'
-        : node.dependency ? '基础设施'
-        : node.design?.remote == false
-        ? '本地模块'
-        : '逻辑服务';
+    final style = node.styleOf(colors);
+    final kind = style.label;
+    final outline = BoardSilhouette.of(node);
+    final inset = outline.inset;
     final compact = distant && !selected && !armed && !candidate;
     final card = compact && !expanded
         ? _distantCard(theme, kind, needsRepair)
         : Material(
-      color: node.dependency ? colors.surfaceContainer : colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: selected || armed
-              ? colors.primary
-              : candidate
-              ? colors.tertiary
-              : colors.outlineVariant,
-          width: distant && selected ? 12 : selected || armed || candidate ? 2 : 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _header(theme, kind),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 2),
-            child: Text(
-              node.contextLabel,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall,
+            color: Color.alphaBlend(
+              style.accent.withValues(
+                alpha: related
+                    ? .13
+                    : node.dependency
+                    ? .07
+                    : .025,
+              ),
+              colors.surface,
             ),
-          ),
-          if (!overview && node.modules.isNotEmpty && cardSize != BoardCardSize.compact)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: [
-                      for (final entry in node.modules.entries)
-                        _ModuleChip(
-                          label: entry.value,
-                          onTap: () => onModule(entry.key),
-                        ),
-                    ],
+            key: ValueKey('board-shape:${node.id}'),
+            animationDuration: Duration.zero,
+            shape: BoardNodeBorder(
+              outline,
+              style.accent,
+              side: BorderSide(
+                color: selected || armed
+                    ? colors.primary
+                    : needsRepair
+                    ? colors.error
+                    : related
+                    ? style.accent
+                    : candidate
+                    ? colors.tertiary
+                    : style.accent.withValues(
+                        alpha: node.dependency ? .78 : .45,
+                      ),
+                width: distant && selected
+                    ? 12
+                    : selected || armed || candidate || related || needsRepair
+                    ? 2
+                    : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _header(theme, kind, outline),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(12 + inset, 0, 12 + inset, 2),
+                  child: Text(
+                    node.contextLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
-              ),
-            )
-          else
-            const Spacer(),
-          if (!overview && cardSize == BoardCardSize.prominent && !expanded && node.children.isNotEmpty)
-            Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 4), child: Text(
-              '${node.children.where((child) => child.section == BoardSection.port).length} 个端口 · '
-              '${node.children.where((child) => child.section != BoardSection.port).length} 个模块或职责项',
-              maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall)),
-          if (expanded && node.children.isNotEmpty) _children(theme),
-          SizedBox(
-            height: node.hasPorts ? BoardNode.portFooterHeight : null,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 7, 5),
-              child: Row(
-                children: [
+                if (!overview &&
+                    node.modules.isNotEmpty &&
+                    cardSize != BoardCardSize.compact)
                   Expanded(
-                    child: Text(
-                      needsRepair ? '需要修正' : kind,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: needsRepair
-                            ? colors.error
-                            : colors.onSurfaceVariant,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: Wrap(
+                          spacing: 5,
+                          runSpacing: 4,
+                          children: [
+                            for (final entry in node.modules.entries)
+                              _ModuleChip(
+                                label: entry.value,
+                                onTap: () => onModule(entry.key),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
+                  )
+                else if (node.dependency)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Icon(
+                          style.icon,
+                          key: ValueKey('board-kind:${node.id}'),
+                          size: 46,
+                          color: style.accent.withValues(alpha: .58),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  const Spacer(),
+                if (!overview &&
+                    cardSize == BoardCardSize.prominent &&
+                    !expanded &&
+                    node.children.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                    child: Text(
+                      '${node.children.where((child) => child.section == BoardSection.port).length} 个端口 · '
+                      '${node.children.where((child) => child.section != BoardSection.port).length} 个模块或职责项',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall,
+                    ),
                   ),
-                  if (node.canStartWire) _connector(colors),
-                ],
-              ),
+                if (expanded && node.children.isNotEmpty) _children(theme),
+                SizedBox(
+                  height: node.hasPorts ? BoardNode.portFooterHeight : null,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      12 + inset,
+                      0,
+                      7 + inset,
+                      switch (outline) {
+                        BoardSilhouette.chip => 12,
+                        BoardSilhouette.terminal when !node.hasPorts => 16,
+                        _ => 5,
+                      },
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            !node.unique
+                                ? '标识重复'
+                                : needsRepair
+                                ? '待修复 ${node.blockingCount}'
+                                : node.dependency
+                                ? '$relationCount 条关联'
+                                : relationCount > 0
+                                ? '$kind · 关联 $relationCount'
+                                : kind,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: needsRepair
+                                  ? colors.error
+                                  : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        if (node.canStartWire) _connector(colors),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
-    );
+          );
     return MouseRegion(
       cursor: onMoveStart == null
           ? SystemMouseCursors.click
@@ -1862,21 +2044,30 @@ class _NodeCard extends StatelessWidget {
   // 展开和拉线仍走同一组控件；选中后还原卡片内容。
   Widget _distantCard(ThemeData theme, String kind, bool needsRepair) {
     final colors = theme.colorScheme;
-    final accent = needsRepair
-        ? colors.error
-        : node.dependency ? colors.tertiary : colors.outline;
+    final accent = needsRepair ? colors.error : node.styleOf(colors).accent;
+    final outline = BoardSilhouette.of(node);
     return Tooltip(
-      message: '${node.name} · ${node.id}\n${needsRepair ? '需要修正' : node.contextLabel}',
+      message:
+          '${node.name} · ${node.id}\n${needsRepair ? '需要修正' : node.contextLabel}',
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: node.dependency ? colors.tertiaryContainer : colors.surfaceContainerHigh,
-          border: Border.all(color: accent, width: 5),
+        key: ValueKey('board-shape:${node.id}'),
+        decoration: ShapeDecoration(
+          color: Color.alphaBlend(
+            accent.withValues(alpha: related ? .3 : .09),
+            colors.surfaceContainerHigh,
+          ),
+          shape: BoardNodeBorder(
+            outline,
+            accent,
+            side: BorderSide(color: accent, width: related ? 9 : 5),
+          ),
         ),
         child: Stack(
           alignment: Alignment.center,
           children: [
             Positioned(
-              left: 14, right: 14,
+              left: 14 + outline.inset,
+              right: 14 + outline.inset,
               child: Semantics(
                 selected: selected,
                 child: Text(
@@ -1887,42 +2078,70 @@ class _NodeCard extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: theme.textTheme.headlineLarge?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: node.dependency ? colors.onTertiaryContainer : colors.onSurface,
+                    color: colors.onSurface,
                   ),
-                  semanticsLabel: '$kind ${node.name}${needsRepair ? ' 需要修正' : ''}',
+                  semanticsLabel:
+                      '$kind ${node.name}${needsRepair ? ' 需要修正' : ''}',
                 ),
               ),
             ),
             if (fixed)
-              const Positioned(top: 8, left: 8, child: Icon(Icons.push_pin_outlined)),
+              const Positioned(
+                top: 8,
+                left: 8,
+                child: Icon(Icons.push_pin_outlined),
+              ),
             if (onToggleExpanded != null)
               Positioned(
-                top: 5, right: 5,
+                top: 5,
+                right: 5,
                 child: _CardControl(
                   child: IconButton(
                     key: ValueKey('board-expand:${node.id}'),
                     tooltip: expanded ? '折叠 ${node.name}' : '展开 ${node.name}',
                     onPressed: onToggleExpanded,
-                    icon: Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                    icon: Icon(
+                      expanded ? Icons.expand_less : Icons.expand_more,
+                    ),
                   ),
                 ),
               ),
             if (node.canStartWire)
-              Positioned(bottom: 5, right: 7, child: _connector(colors)),
+              Positioned(
+                bottom: 5,
+                right: 7 + outline.inset,
+                child: _connector(colors),
+              ),
           ],
         ),
       ),
     );
   }
 
-  Widget _header(ThemeData theme, String kind) => Padding(
+  Widget _header(
+    ThemeData theme,
+    String kind,
+    BoardSilhouette outline,
+  ) => Container(
     key: ValueKey('board-node:${node.id}'),
-    padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+    color: node.dependency ? Colors.transparent : null,
+    padding: EdgeInsets.fromLTRB(
+      12 + outline.inset,
+      12 + outline.topSpace,
+      outline == BoardSilhouette.document ? 30 : 12 + outline.inset,
+      6,
+    ),
     child: Row(
       children: [
-        Icon(node.kafkaBroker ? Icons.hub_outlined : node.dependency ? Icons.storage_outlined :
-            node.design?.remote == false ? Icons.memory_outlined : Icons.dns_outlined, size: 20),
-        const SizedBox(width: 8),
+        if (!node.dependency) ...[
+          Icon(
+            node.styleOf(theme.colorScheme).icon,
+            key: ValueKey('board-kind:${node.id}'),
+            color: node.styleOf(theme.colorScheme).accent,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+        ],
         Expanded(
           child: Semantics(
             selected: selected,
@@ -1930,11 +2149,38 @@ class _NodeCard extends StatelessWidget {
               node.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: overview ? theme.textTheme.titleLarge : theme.textTheme.titleSmall,
+              style: overview
+                  ? theme.textTheme.titleLarge
+                  : theme.textTheme.titleSmall,
               semanticsLabel: '$kind ${node.name}',
             ),
           ),
         ),
+        if (node.issues.isNotEmpty)
+          _CardControl(
+            child: IconButton(
+              key: ValueKey('board-problem:${node.id}'),
+              tooltip: [
+                node.issues.first.explanation,
+                ...node.issues.first.suggestions,
+              ].join('\n'),
+              onPressed: onIssues,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: Icon(
+                node.blockingCount > 0
+                    ? Icons.error_outline
+                    : Icons.info_outline,
+                size: 17,
+                color: node.blockingCount > 0
+                    ? theme.colorScheme.error
+                    : theme.colorScheme.tertiary,
+              ),
+            ),
+          ),
         if (fixed)
           const Tooltip(
             message: '位置已固定',

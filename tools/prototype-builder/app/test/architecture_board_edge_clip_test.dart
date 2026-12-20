@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prototype_builder_app/architecture_board_model.dart';
 import 'package:prototype_builder_app/architecture_board_scene.dart';
@@ -9,6 +10,8 @@ void main() {
   testWidgets('没有连线的大图也能从远景进入展开的节点，再返回全图', (tester) async {
     final graph = _denseGraph(links: false, expanded: {'role.clip0'});
     BoardTarget? selected;
+    Set<String> selectedNodes = const {};
+    Map<String, Offset>? moves;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -16,12 +19,15 @@ void main() {
             builder: (_, update) => ArchitectureBoardScene(
               graph: graph,
               selected: selected,
-              selectedNodes: const {},
+              selectedNodes: selectedNodes,
               armedSource: null,
               layoutEditable: true,
               onSelect: (value) => update(() => selected = value),
-              onSelectNodes: (_) {},
-              onMove: (_) => fail('定位不应改变布局'),
+              onSelectNodes: (ids) => update(() {
+                selected = null;
+                selectedNodes = ids;
+              }),
+              onMove: (positions) => moves = positions,
               onConnect: (_, _) {},
               onArm: (_) {},
               onOpenInsertMenu: (_, _) {},
@@ -45,6 +51,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(port.hitTestable(), findsOneWidget);
     expect(far, findsNothing);
+    expect(moves, isNull);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(selectedNodes, hasLength(100));
+    expect(far, findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(moves, hasLength(100));
+    expect(
+      moves!['role.clip99'],
+      graph.positions['role.clip99']! + const Offset(1, 0),
+    );
     await tester.tap(find.byTooltip('适配画板视图'));
     await tester.pumpAndSettle();
     expect(far, findsOneWidget);

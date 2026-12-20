@@ -2,7 +2,7 @@ part of 'architecture_board_scene.dart';
 
 /// 同一逻辑关系的两段 Kafka 曲线和聚合线共享高亮。
 bool _nearby(BoardEdge edge, Set<String> adjacent) =>
-    adjacent.contains(edge.id) ||
+    adjacent.contains(edge.dependency ? edge.visualId : edge.id) ||
     edge.members.any((member) => adjacent.contains(member.id));
 
 class _Stroke {
@@ -206,23 +206,32 @@ _Stroke _drawStroke(
 ) {
   final from = edge.sourcePortRef;
   final to = edge.targetPortRef;
-  if (from == null && to == null) return _stroke(edge, source, target, lane);
+  final fromShape = BoardSilhouette.of(graph.nodeForTarget(edge.source)!);
+  final toShape = BoardSilhouette.of(graph.nodeForTarget(edge.target)!);
+  if (from == null && to == null) {
+    return _stroke(edge, source, target, lane, fromShape, toShape);
+  }
   final aligned = (source.center.dx - target.center.dx).abs() < 32;
   final right = source.center.dx <= target.center.dx;
-  Offset anchor(Rect rect, String? id, bool rightSide) {
-    final x = rightSide ? rect.right + 3 : rect.left - 3;
-    if (id == null) return Offset(x, rect.center.dy);
+  Offset anchor(Rect rect, String? id, bool rightSide, BoardSilhouette shape) {
+    final x = rightSide ? rect.right : rect.left;
+    Offset at(double y) {
+      final onEdge = shape.anchor(rect, Offset(x, y), horizontal: true);
+      return Offset(onEdge.dx + (rightSide ? 3 : -3), y);
+    }
+
+    if (id == null) return at(rect.center.dy);
     final node = graph.nodeForTarget(id)!;
     final row = graph.portRows[id]!;
     final proxyY =
         rect.top +
         32 +
         (rect.height - 64) * (row + 1) / (node.children.length + 1);
-    return Offset(x, _visiblePortY(graph, rect, id, offsets) ?? proxyY);
+    return at(_visiblePortY(graph, rect, id, offsets) ?? proxyY);
   }
 
-  final start = anchor(source, from, aligned || right);
-  final end = anchor(target, to, aligned || !right);
+  final start = anchor(source, from, aligned || right, fromShape);
+  final end = anchor(target, to, aligned || !right, toShape);
   final middle = (start + end) / 2;
   if (aligned) {
     final sideLane = source.center.dy <= target.center.dy ? lane : -lane;
@@ -301,7 +310,14 @@ void _placeStrokeLabels(List<_Stroke> strokes, Iterable<Rect> rects) {
   }
 }
 
-_Stroke _stroke(BoardEdge edge, Rect source, Rect target, double lane) {
+_Stroke _stroke(
+  BoardEdge edge,
+  Rect source,
+  Rect target,
+  double lane,
+  BoardSilhouette fromShape,
+  BoardSilhouette toShape,
+) {
   final delta = target.center - source.center;
   final direction = delta.distance < 1
       ? const Offset(1, 0)
@@ -329,11 +345,11 @@ _Stroke _stroke(BoardEdge edge, Rect source, Rect target, double lane) {
   final outward = dx >= dy
       ? Offset(direction.dx.sign, 0)
       : Offset(0, direction.dy.sign);
-  final start = port(source, point) + outward * 3;
+  final start = fromShape.anchor(source, port(source, point)) + outward * 3;
   final targetOutward = targetDx >= targetDy
       ? Offset(direction.dx.sign, 0)
       : Offset(0, direction.dy.sign);
-  final end = port(target, opposite) - targetOutward * 3;
+  final end = toShape.anchor(target, port(target, opposite)) - targetOutward * 3;
   final bend = (start + end) / 2 + Offset(-direction.dy, direction.dx) * lane;
   return _Stroke(edge, start, bend, end, lane);
 }

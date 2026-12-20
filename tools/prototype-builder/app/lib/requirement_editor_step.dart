@@ -6,6 +6,7 @@ import 'blueprint_requirement_summary.dart';
 import 'shared_widgets.dart';
 import 'terminology.dart';
 import 'workbench_appearance.dart';
+import 'workbench_input.dart';
 
 /// 可选文字需求编辑器：补充业务规则、状态负责人、流程关系和验收案例。
 class RequirementGraphEditor extends StatelessWidget {
@@ -617,7 +618,8 @@ class _RequirementDialogState extends State<_RequirementDialog> {
     title: Text(widget.node == null ? '添加需求' : '编辑需求'),
     content: SizedBox(
       width: 640,
-      child: SingleChildScrollView(
+      child: WorkbenchDialogBody(
+        error: _error,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
@@ -627,12 +629,17 @@ class _RequirementDialogState extends State<_RequirementDialog> {
               autofocus: true,
               minLines: 2,
               maxLines: 4,
-              decoration: InputDecoration(
-                labelText: '需求描述',
-                hintText: _serviceMode
-                    ? '例如：重新订阅频道后，能查询当前水位并明确识别历史缺口。'
-                    : '例如：两名玩家创建房间、准备并开始一局；断线后在同一进程内恢复。',
-                helperText: '描述可观察的行为和规则，不需要写技术实现。',
+              onChanged: (_) => setState(() => _error = null),
+              decoration: pendingInput(
+                context,
+                InputDecoration(
+                  labelText: '需求描述',
+                  hintText: _serviceMode
+                      ? '例如：重新订阅频道后，能查询当前水位并明确识别历史缺口。'
+                      : '例如：两名玩家创建房间、准备并开始一局；断线后在同一进程内恢复。',
+                  helperText: '描述可观察的行为和规则，不需要写技术实现。',
+                ),
+                pending: _description.text.trim().isEmpty,
               ),
             ),
             if (_serviceMode) ...[const SizedBox(height: 10), _purposeField()],
@@ -726,11 +733,16 @@ class _RequirementDialogState extends State<_RequirementDialog> {
                 TextField(
                   controller: _id,
                   readOnly: widget.node != null,
-                  decoration: InputDecoration(
-                    labelText: '稳定 ID',
-                    helperText: widget.node == null
-                        ? '建立后用于流程、契约和缺口引用。'
-                        : '已有标识只读，保留流程与验收引用。',
+                  onChanged: (_) => setState(() => _error = null),
+                  decoration: pendingInput(
+                    context,
+                    InputDecoration(
+                      labelText: '稳定 ID',
+                      helperText: widget.node == null
+                          ? '建立后用于流程、契约和缺口引用。'
+                          : '已有标识只读，保留流程与验收引用。',
+                    ),
+                    pending: widget.node == null && _id.text.trim().isEmpty,
                   ),
                 ),
                 if (_serviceMode)
@@ -819,10 +831,6 @@ class _RequirementDialogState extends State<_RequirementDialog> {
                 ),
               ],
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: TextStyle(color: context.workbenchWarning)),
-            ],
           ],
         ),
       ),
@@ -1258,14 +1266,20 @@ class _AcceptanceDialogState extends State<_AcceptanceDialog> {
     title: Text(widget.initial == null ? '添加验收案例' : '编辑验收案例'),
     content: SizedBox(
       width: 520,
-      child: SingleChildScrollView(
+      child: WorkbenchDialogBody(
+        error: _error,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               controller: _title,
               autofocus: true,
-              decoration: const InputDecoration(labelText: '验收标题'),
+              onChanged: (_) => setState(() => _error = null),
+              decoration: pendingInput(
+                context,
+                const InputDecoration(labelText: '验收标题'),
+                pending: _title.text.trim().isEmpty,
+              ),
             ),
             const SizedBox(height: 8),
             DropdownButtonFormField<String>(
@@ -1290,9 +1304,14 @@ class _AcceptanceDialogState extends State<_AcceptanceDialog> {
               controller: _steps,
               minLines: 2,
               maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: '驱动步骤，每行一个',
-                helperText: '描述如何触发这个场景。',
+              onChanged: (_) => setState(() => _error = null),
+              decoration: pendingInput(
+                context,
+                const InputDecoration(
+                  labelText: '驱动步骤，每行一个',
+                  helperText: '描述如何触发这个场景。',
+                ),
+                pending: widget.requireComplete && _lines(_steps.text).isEmpty,
               ),
             ),
             const SizedBox(height: 8),
@@ -1300,15 +1319,17 @@ class _AcceptanceDialogState extends State<_AcceptanceDialog> {
               controller: _assertions,
               minLines: 2,
               maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: '断言，每行一个',
-                helperText: '描述可观察的结果，而不是实现细节。',
+              onChanged: (_) => setState(() => _error = null),
+              decoration: pendingInput(
+                context,
+                const InputDecoration(
+                  labelText: '断言，每行一个',
+                  helperText: '描述可观察的结果，而不是实现细节。',
+                ),
+                pending:
+                    widget.requireComplete && _lines(_assertions.text).isEmpty,
               ),
             ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: TextStyle(color: context.workbenchWarning)),
-            ],
           ],
         ),
       ),

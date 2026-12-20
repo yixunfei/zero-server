@@ -4280,6 +4280,52 @@ void main() {
     expect(_key('review-service-source'), findsOneWidget);
   });
 
+  testWidgets('入口在窄窗也显示文字，导航和概览可分别收起、拖动并保持宽度', (tester) async {
+    tester.view.physicalSize = const Size(800, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      PrototypeBuilderApp(fileActions: BlueprintFileActions(store: _Store())),
+    );
+    final entry = _key('workbench-architecture-board');
+    expect(
+      find.descendant(of: entry, matching: find.text('架构画板')).hitTestable(),
+      findsOneWidget,
+    );
+    final nav = _key('workbench-resize-navigation');
+    final navToggle = _key('workbench-toggle-navigation');
+    final side = _key('workbench-resize-overview');
+    final sideToggle = _key('workbench-toggle-overview');
+    final position = tester.getCenter(nav).dx;
+    await tester.drag(nav, const Offset(-58, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(nav).dx, closeTo(position - 58, 1));
+    await _tap(tester, navToggle);
+    expect(nav, findsNothing);
+    await _tap(tester, navToggle);
+    expect(tester.getCenter(nav).dx, closeTo(position - 58, 1));
+    tester.view.physicalSize = const Size(1500, 950);
+    await tester.pumpAndSettle();
+    await _tap(tester, entry);
+    expect(nav, findsNothing);
+    await _tap(tester, _key('board-empty-add-server'));
+    final before = _board(tester).snapshot;
+    await _tap(tester, entry);
+    expect(tester.getCenter(nav).dx, closeTo(position - 58, 1));
+    final right = tester.getCenter(side).dx;
+    await tester.drag(side, const Offset(-65, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(side).dx, closeTo(right - 65, 1));
+    await _tap(tester, sideToggle);
+    expect(side, findsNothing);
+    await _tap(tester, sideToggle);
+    expect(tester.getCenter(side).dx, closeTo(right - 65, 1));
+    await _tap(tester, _key('resume-architecture-board'));
+    expect(_board(tester).snapshot, before);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('画板在桌面和窄窗连续缩放，收起属性保留输入和布局', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
@@ -4325,6 +4371,9 @@ void main() {
       );
     }
     await _tap(tester, _key('board-toggle-inspector'));
+    expect(tester.widget<TextField>(capacity).controller!.text, '96');
+    await _tap(tester, _key('board-toggle-inspector'));
+    await _tap(tester, find.byTooltip('保存草稿'));
     expect(tester.widget<TextField>(capacity).controller!.text, '96');
     expect(_board(tester).snapshot, snapshot);
   });
@@ -4958,7 +5007,7 @@ void main() {
     final card = tester.widget<Material>(
       find.ancestor(of: node, matching: find.byType(Material)).first,
     );
-    expect((card.shape as RoundedRectangleBorder).side.width, 2);
+    expect((card.shape as OutlinedBorder).side.width, 2);
     expect(tester.getSize(node).width, width);
     expect(_board(tester).snapshot, board.snapshot);
     final port = _key('service-port:websocket');

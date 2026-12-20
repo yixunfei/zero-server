@@ -86,6 +86,9 @@ class OperationContract {
     );
   }
 
+  /// 请求、响应和消息载荷共用的字段名规则，供逐项编辑和完整契约读取使用。
+  static bool isValidFieldName(String name) => _identifier.stringMatch(name) == name;
+
   static List<OperationField> _readFields(Object? value, String label) {
     if (value is! List || value.length > 16) {
       throw FormatException('$label需要字段列表，最多 16 项。');
@@ -101,7 +104,7 @@ class OperationContract {
           .where((type) => type.name == field['type'])
           .firstOrNull;
       if (name is! String ||
-          _identifier.stringMatch(name) != name ||
+          !isValidFieldName(name) ||
           !names.add(name) ||
           type == null) {
         throw FormatException('$label字段需要不重复的 ASCII 标识和有效类型。');

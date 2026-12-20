@@ -193,8 +193,14 @@ void main() {
     expect(find.textContaining('0 仅表示由操作系统分配临时端口'), findsOneWidget);
     final port = find.byKey(const ValueKey('service-port:tcp'));
     await tester.ensureVisible(port);
+    final pending = find.descendant(of: port, matching: find.text('待填写'));
+    expect(pending, findsNothing);
+    await tester.enterText(port, '');
+    await tester.pumpAndSettle();
+    expect(pending, findsOneWidget);
     await tester.enterText(port, '9123');
     await tester.pumpAndSettle();
+    expect(pending, findsNothing);
     bind = blueprint.architecture.endpoints.single.attributes['bind'] as Map;
     expect(bind['port'], 9123);
     await tester.enterText(port, 'invalid');

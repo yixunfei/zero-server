@@ -4,6 +4,10 @@ import 'package:prototype_catalog/prototype_catalog.dart'
     show CsvConfigModule, MongoRepositoryModule, PostgresqlRepositoryModule, RedisCacheModule;
 import 'package:prototype_domain/prototype_domain.dart';
 
+import 'workbench_input.dart';
+import 'connection_options.dart';
+import 'preset_input.dart';
+
 Future<void> editBoardPortTarget(
   BuildContext context, {
   required ArchitecturePort source,
@@ -23,7 +27,7 @@ Future<void> editBoardPortTarget(
     '创建端口关系的目标草稿',
     (update) => [
       Text('起点 · ${source.name} · ${source.id}'),
-      _field('target-name', '目标职责名称', name, (value) => name = value),
+      _requiredField('target-name', '目标职责名称', name, (value) => name = value),
       DropdownButtonFormField<ServiceRuntimeLocation>(
         key: const ValueKey('board-port-target-location'),
         initialValue: location,
@@ -55,6 +59,7 @@ Future<void> editBoardPort(
   BuildContext context, {
   required String ownerRef,
   Iterable<BlueprintObject> listeners = const [],
+  Iterable<BlueprintObject> protocols = const [],
   ArchitecturePort? port,
   required ValueChanged<PortEdit> onSave,
 }) {
@@ -63,12 +68,20 @@ Future<void> editBoardPort(
   var contract = port?.contractRef ?? '';
   var binding = port?.transportBindingRef ?? '';
   var direction = port?.direction ?? PortDirection.consume;
+  final ids = <String>{};
+  final repeated = <String>{for (final p in protocols) if (!ids.add(p.id)) p.id};
+  final contracts = <InputOption>[
+    for (final p in protocols)
+      if (p.id.isNotEmpty && !repeated.contains(p.id) &&
+          (OperationContract.isDeclared(p) || MessagePayloadContract.isDeclared(p)))
+        (label: '${MessagePayloadContract.isDeclared(p) ? "消息" : "操作"} · ${p.name}', value: p.id),
+  ];
   return editBoardFields(
     context,
     port == null ? '添加设计端口' : '配置设计端口',
     (update) => [
-      if (port == null) _field('id', '端口 ID', id, (value) => id = value),
-      _field('name', '端口名称', name, (value) => name = value),
+      if (port == null) _requiredField('id', '端口 ID', id, (value) => id = value),
+      _requiredField('name', '端口名称', name, (value) => name = value),
       DropdownButtonFormField<PortDirection>(
         key: const ValueKey('board-port-direction'),
         initialValue: direction,
@@ -82,7 +95,17 @@ Future<void> editBoardPort(
         ],
         onChanged: (value) => update(() => direction = value!),
       ),
-      _field('contract', '契约 ID（可选）', contract, (value) => contract = value),
+      PresetInput(
+        id: 'board-port-contract',
+        initial: contract,
+        decoration: InputDecoration(
+          labelText: '契约 ID（可选）',
+          helperText: contracts.isEmpty ? '还没有可选契约，可稍后关联。' : '可按名称选择当前设计的契约，也可直接填写 ID。',
+          helperMaxLines: 2,
+        ),
+        options: [...contracts, (label: '不关联契约', value: '')],
+        onChanged: (value) => contract = value,
+      ),
       if (listeners.isNotEmpty)
         DropdownButtonFormField<String>(
           key: const ValueKey('board-port-binding'),
@@ -157,9 +180,9 @@ Future<void> editBoardPortLink(
     context,
     link == null ? '添加端口关系' : '配置端口关系',
     (update) => [
-      if (link == null) _field('link-id', '关系 ID', id, (value) => id = value),
-      _field('link-name', '关系名称', name, (value) => name = value),
-      _portChoice('source', '消费端口（发起方）', consumers, from, (value) {
+      if (link == null) _requiredField('link-id', '关系 ID', id, (value) => id = value),
+      _requiredField('link-name', '关系名称', name, (value) => name = value),
+      _portChoice(context, 'source', '消费端口（发起方）', consumers, from, (value) {
         update(() {
           from = value;
           if (!providers.where(compatible).any((port) => port.id == to)) {
@@ -168,6 +191,7 @@ Future<void> editBoardPortLink(
         });
       }),
       _portChoice(
+        context,
         'target',
         '提供端口',
         providers.where(compatible),
@@ -494,7 +518,10 @@ Future<void> editBoardPortRequest(
               key: ValueKey(('board-request-discovery-node', routing)),
               initialValue: discovery,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: '目录节点'),
+              decoration: pendingInput(context,
+                const InputDecoration(labelText: '目录节点'),
+                pending: discovery.isEmpty, choice: true,
+              ),
               items: [
                 const DropdownMenuItem(value: '', child: Text('请选择节点')),
                 for (final node in nodes.entries)
@@ -1220,7 +1247,13 @@ Future<void> editBoardPortMessage(
           key: ValueKey('board-message-broker:${link.object.id}'),
           initialValue: via,
           isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Kafka 节点'),
+          decoration: pendingInput(context,
+            InputDecoration(
+              labelText: 'Kafka 节点',
+              helperText: brokers.isEmpty ? '请先在画板添加 Kafka 节点。' : null,
+            ),
+            pending: via == null, choice: true,
+          ),
           items: [
             for (final broker in brokers)
               DropdownMenuItem(value: broker.id, child: Text('${broker.name} · ${broker.id}')),
@@ -1258,19 +1291,51 @@ Future<void> editBoardPortMessage(
   );
 }
 
+Widget _requiredField(
+  String key,
+  String label,
+  String initial,
+  ValueChanged<String> changed,
+) => requiredTextInput(
+  key: ValueKey('board-port-$key'),
+  label: label,
+  initial: initial,
+  onChanged: changed,
+);
+
 Widget _field(
   String key,
   String label,
   String initial,
   ValueChanged<String> changed,
-) => TextFormField(
-  key: ValueKey('board-port-$key'),
-  initialValue: initial,
-  decoration: InputDecoration(labelText: label),
-  onChanged: changed,
-);
+) {
+  final options = switch (key) {
+    'request-deadline' || 'message-deadline' => deadlineOptions,
+    'request-port' => fixedPorts,
+    'observation-port' => listenerPorts,
+    'request-listen' => listenAddresses,
+    _ => null,
+  };
+  final id = 'board-port-$key';
+  if (options != null) {
+    return PresetInput(
+      id: id,
+      initial: initial,
+      options: options,
+      decoration: InputDecoration(labelText: label),
+      onChanged: changed,
+    );
+  }
+  return TextFormField(
+    key: ValueKey(id),
+    initialValue: initial,
+    decoration: InputDecoration(labelText: label),
+    onChanged: changed,
+  );
+}
 
 Widget _portChoice(
+  BuildContext context,
   String key,
   String label,
   Iterable<ArchitecturePort> choices,
@@ -1284,7 +1349,18 @@ Widget _portChoice(
       key: ValueKey('board-port-link-$key'),
       initialValue: selected,
       isExpanded: true,
-      decoration: InputDecoration(labelText: label),
+      decoration: pendingInput(
+        context,
+        InputDecoration(
+          labelText: label,
+          helperText: choices.isNotEmpty ? null : key == 'source'
+              ? '请先为发起方添加消费端口。'
+              : '请添加提供端口，或核对双方的契约是否匹配。',
+          helperMaxLines: 2,
+        ),
+        pending: selected == null,
+        choice: true,
+      ),
       items: [
         for (final port in choices)
           DropdownMenuItem(
@@ -1314,20 +1390,18 @@ Future<void> editBoardFields(
         title: Text(title),
         content: SizedBox(
           width: 480,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ...fields(update),
-                if (error != null)
-                  Text(
-                    error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-              ],
+          child: WorkbenchDialogBody(
+            error: error,
+            child: Form(
+              onChanged: () {
+                if (error != null) update(() => error = null);
+              },
+              child: Column(
+                spacing: 12,
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: fields(update),
+              ),
             ),
           ),
         ),

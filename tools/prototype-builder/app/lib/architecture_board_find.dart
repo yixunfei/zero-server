@@ -19,8 +19,11 @@ final _directionArrow = RegExp(r'\s*→\s*');
 String _searchText(String value) =>
     value.toLowerCase().replaceAll(_directionArrow, '→');
 
+/// 单击或回车定位具体对象。批量操作只返回能唯一定位的画板卡片。
+typedef BoardFindResult = ({BoardTarget? target, Set<String> nodes});
+
 /// 全图或同一对节点的逻辑关系，按实际协议、方法、操作、方向和 ID 查找。
-Future<BoardTarget?> findBoardObject(
+Future<BoardFindResult?> findBoardObject(
   BuildContext context,
   BoardGraph graph, {
   BoardDeploymentProjection? deployment,
@@ -28,6 +31,7 @@ Future<BoardTarget?> findBoardObject(
   List<BoardEdge>? overlapping,
   String? heading,
   String? selectedId,
+  Set<String> selectedNodes = const {},
 }) {
   final relationships = overlapping != null
       ? overlapping.map((edge) => graph.relationships[edge.id]).nonNulls
@@ -101,7 +105,7 @@ Future<BoardTarget?> findBoardObject(
   String name(String id) => graph.nodeForTarget(id)?.name ?? id;
   var query = '';
   String? protocol;
-  return showDialog<BoardTarget>(
+  return showDialog<BoardFindResult>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setState) {
@@ -126,6 +130,21 @@ Future<BoardTarget?> findBoardObject(
           matches.insert(0, exact);
         }
         final submit = exact ?? matches.singleOrNull;
+        void locate(BoardTarget target) => Navigator.pop<BoardFindResult>(
+          context,
+          (target: target, nodes: const <String>{}),
+        );
+        final cards = <String>{
+          if (wholeBoard)
+            for (final item in matches)
+              if (item.target.section == BoardSection.service ||
+                  item.target.section == BoardSection.dependency)
+                if (graph.nodeForTarget(item.target.id)?.unique == true)
+                  item.target.id!,
+        };
+        final additions = cards.difference(selectedNodes);
+        void select(Set<String> ids) =>
+            Navigator.pop<BoardFindResult>(context, (target: null, nodes: ids));
         return AlertDialog(
           title: Text(
             overlapping != null
@@ -156,7 +175,7 @@ Future<BoardTarget?> findBoardObject(
                   textInputAction: TextInputAction.done,
                   onChanged: (value) => setState(() => query = value),
                   onSubmitted: (_) {
-                    if (submit != null) Navigator.pop(context, submit.target);
+                    if (submit != null) locate(submit.target);
                   },
                 ),
                 if (protocols.length > 1)
@@ -193,11 +212,32 @@ Future<BoardTarget?> findBoardObject(
                             final match = matches[index];
                             return ListTile(
                               key: ValueKey('board-find:${match.target.id}'),
-                              selected: match.target.id == selectedId,
+                              selected:
+                                  match.target.id == selectedId ||
+                                  selectedNodes.contains(match.target.id),
                               leading: Icon(match.icon),
+                              trailing:
+                                  selectedNodes.length > 1 &&
+                                      cards.contains(match.target.id) &&
+                                      selectedNodes.contains(match.target.id)
+                                  ? IconButton(
+                                      key: ValueKey(
+                                        'board-find-exclude:${match.target.id}',
+                                      ),
+                                      tooltip:
+                                          '从选区移出 ${match.title}（${match.target.id}）',
+                                      icon: const Icon(
+                                        Icons.remove_circle_outline,
+                                      ),
+                                      onPressed: () => select(
+                                        {...selectedNodes}
+                                          ..remove(match.target.id),
+                                      ),
+                                    )
+                                  : null,
                               title: Text(match.title),
                               subtitle: Text(match.detail),
-                              onTap: () => Navigator.pop(context, match.target),
+                              onTap: () => locate(match.target),
                             );
                           },
                         ),
@@ -206,6 +246,26 @@ Future<BoardTarget?> findBoardObject(
             ),
           ),
           actions: [
+            if (cards.length > 1)
+              FilledButton.tonalIcon(
+                key: const ValueKey('board-find-select-nodes'),
+                onPressed: () => select(cards),
+                icon: const Icon(Icons.select_all, size: 18),
+                label: Text(
+                  normalized.isEmpty
+                      ? '全选 ${cards.length} 个节点'
+                      : '选中 ${cards.length} 个节点',
+                ),
+              ),
+            if (selectedNodes.isNotEmpty &&
+                additions.isNotEmpty &&
+                !cards.containsAll(selectedNodes))
+              TextButton.icon(
+                key: const ValueKey('board-find-add-nodes'),
+                onPressed: () => select({...selectedNodes, ...additions}),
+                icon: const Icon(Icons.add, size: 18),
+                label: Text('加入选区（${additions.length}）'),
+              ),
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('关闭'),

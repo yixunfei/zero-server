@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,15 +12,22 @@ import 'architecture_board_scope_migration.dart';
 import 'architecture_board_inspector.dart';
 import 'architecture_board_find.dart';
 import 'architecture_board_model.dart';
+import 'architecture_board_node_menu.dart';
+import 'architecture_board_node_style.dart';
+import 'architecture_board_overview.dart';
+import 'architecture_board_quick_edit.dart';
 import 'draft_session.dart';
 import 'architecture_board_operation_editor.dart';
 import 'architecture_board_port_editor.dart';
 import 'architecture_board_reference.dart';
 import 'architecture_board_scene.dart';
+import 'architecture_board_arrangement.dart';
+import 'architecture_board_selection.dart';
 import 'architecture_board_subgraph_copy.dart';
 import 'architecture_relationship_editor.dart';
 import 'blueprint_editing.dart';
 import 'local_cache_capacity_editor.dart';
+import 'workbench_panel_controls.dart';
 
 enum _EdgeAction {
   configure,
@@ -83,8 +89,11 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
   late BoardTarget? _selected = _existingTarget(widget.initialTarget);
   Set<String> _selectedNodes = const {};
   int _locateRequest = 0;
+  String? _locateMember;
+  final _menu = MenuController();
+  final _menuAnchor = GlobalKey();
+  String? _contextId;
   bool _showDeployment = false;
-  bool _narrow = false;
   bool? _inspectorOpen;
   double _inspectorWidth = 350;
   String? _armed;
@@ -106,7 +115,15 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       hasUncommittedRelationship ||
       (_cacheEditor.currentState?.hasUncommittedChanges ?? false);
 
+  bool _showInspector(double width) =>
+      _inspectorOpen ?? (width >= 920 || _selected != null || _pending != null);
+
+  void _revealInspector() {
+    if (_inspectorOpen != true) setState(() => _inspectorOpen = true);
+  }
+
   bool canWriteBlueprint() {
+    if (hasUncommittedChanges) _revealInspector();
     if (_cacheEditor.currentState?.hasUncommittedChanges == true) return false;
     return _relationshipEditor.currentState?.canWriteBlueprint() ?? true;
   }
@@ -125,6 +142,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
   }
 
   Future<bool> confirmLeave() async {
+    if (hasUncommittedChanges) _revealInspector();
     final editor = _relationshipEditor.currentState;
     final cache = _cacheEditor.currentState;
     if (cache != null && cache.hasUncommittedChanges) {
@@ -167,6 +185,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     if (oldWidget.initialTarget != widget.initialTarget &&
         widget.initialTarget != null) {
       _selected = _existingTarget(widget.initialTarget);
+      if (_selected != null) _inspectorOpen = true;
       _selectedNodes = const {};
       _pending = null;
       _armed = null;
@@ -191,9 +210,15 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     }
   }
 
-  void _select(BoardTarget? target, {Set<String> nodes = const {}}) {
+  void _select(
+    BoardTarget? target, {
+    Set<String> nodes = const {},
+    bool reveal = true,
+  }) {
     setState(() {
-      if (target != null || nodes.isNotEmpty) _inspectorOpen = true;
+      if (reveal && (target != null || nodes.isNotEmpty)) {
+        _inspectorOpen = true;
+      }
       _selected = target;
       _selectedNodes = Set.unmodifiable(nodes);
       _pending = null;
@@ -210,6 +235,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         target == _selected &&
         _armed == null &&
         _selectedNodes.isEmpty) {
+      if (target != null) _revealInspector();
       return;
     }
     afterDiscard(() {
@@ -220,8 +246,17 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     });
   }
 
-  void _selectNodes(Set<String> ids, BoardGraph graph) {
+  void _requestLocation([String? member]) {
+    _locateMember = member;
+    _locateRequest++;
+  }
+
+  void _selectNodes(Set<String> ids, BoardGraph graph, {bool locate = false}) {
     afterDiscard(() {
+      if (locate) {
+        _showDeployment = false;
+        _requestLocation();
+      }
       if (ids.length == 1) {
         final node = graph.nodeForTarget(ids.single)!;
         _select(
@@ -791,36 +826,130 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
 
   void _openNodeMenu(String id, Offset global) => afterDiscard(() {
     final node = _cachedGraph.nodeForTarget(id);
-    if (node == null) return;
-    _select(boardTarget(node.dependency ? BoardSection.dependency : BoardSection.service, id));
-    unawaited(_nodeMenu(node, global, widget.snapshot));
+    if (node == null || node.id != id) return;
+    if (_menu.isOpen) _menu.close();
+    // 浏览菜单时保持当前可用空间，选择编辑操作后才呈现表单。
+    _inspectorOpen ??= _showInspector(context.size!.width);
+    if (_selectedNodes.contains(id)) {
+      setState(() => _contextId = id);
+    } else {
+      _contextId = id;
+      _select(
+        boardTarget(
+          node.dependency ? BoardSection.dependency : BoardSection.service,
+          id,
+        ),
+        reveal: false,
+      );
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _contextId != id || _showDeployment) return;
+      final box = _menuAnchor.currentContext?.findRenderObject() as RenderBox?;
+      if (box != null) _menu.open(position: box.globalToLocal(global));
+    });
   });
 
-  Future<void> _nodeMenu(BoardNode node, Offset global, BoardSnapshot snapshot) async {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final at = overlay.globalToLocal(global);
-    final layout = _layout;
-    final action = await showMenu<Object>(context: context,
-      position: RelativeRect.fromSize(at & Size.zero, overlay.size),
-      items: [
-        const PopupMenuItem(key: ValueKey('board-context-edit'), value: 'edit', child: Text('编辑节点')),
-        if (layout != null) ...[
-          PopupMenuItem(value: 'focus', child: Text(layout.display.focus == node.id ? '取消节点聚焦' : '聚焦此节点的关系')),
-          const PopupMenuDivider(),
-          for (final size in BoardCardSize.values)
-            CheckedPopupMenuItem(key: ValueKey('board-context-size:${size.name}'), value: size,
-              checked: _cachedGraph.cardSize(node.id) == size, child: Text('${size.label}尺寸')),
-        ],
-      ],
-    );
-    if (!mounted || snapshot != widget.snapshot || action == null) return;
-    if (action == 'edit') {
-      _navigate(boardTarget(node.dependency ? BoardSection.dependency : BoardSection.service, node.id));
-    } else if (action == 'focus') {
-      _updateDisplay(focus: node.id, changeFocus: true);
-    } else if (action is BoardCardSize && layout != null) {
-      _resizeNode(node, action, _cachedGraph, layout);
+  void _runNodeAction(
+    BoardNode node,
+    Object action,
+    BoardGraph graph,
+    BoardLayout? layout,
+  ) {
+    final id = node.id;
+    switch (action) {
+      case BoardSection section:
+        _navigate(boardTarget(section, id));
+      case BoardCardSize size when layout != null:
+        _resizeNode(node, size, graph, layout);
+      case BoardArrangement arrangement when layout != null:
+        _arrange(graph, layout, arrangement);
+      case NodeAction.quick:
+        _quickEdit(node);
+      case NodeAction.edit:
+        _requestLocation();
+        _select(
+          boardTarget(
+            node.dependency ? BoardSection.dependency : BoardSection.service,
+            id,
+          ),
+        );
+      case NodeAction.focus:
+        _updateDisplay(focus: id, changeFocus: true);
+      case NodeAction.pin:
+        _toggleFixed(graph);
+      case NodeAction.expand when layout != null:
+        _toggleExpanded(layout, id);
+      case NodeAction.copy:
+        _copySelection(graph);
+      case NodeAction.remove:
+        _remove(node.object, graph, link: false);
+      case NodeAction.connect:
+        _startLink(source: id);
+      case NodeAction.locate:
+        setState(() => _requestLocation());
+      case NodeAction.related:
+        _related(node);
+      case NodeAction.issues:
+        _nodeIssues(node);
     }
+  }
+
+  Future<void> _quickEdit(BoardNode node) async {
+    if (!node.canQuickEdit) return;
+    if (hasUncommittedChanges) {
+      if (!await confirmLeave() || !mounted) return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final current = _cachedGraph.nodeForTarget(node.id);
+      if (current == null || !current.canQuickEdit) return;
+      node = current;
+    }
+    final base = widget.snapshot;
+    void apply(BlueprintDocument next) {
+      if (!mounted || identical(base.blueprint, next)) return;
+      if (widget.snapshot != base) {
+        _report('设计已经变化，请重新打开快速编辑。');
+        return;
+      }
+      _applyDesign(next, _cachedGraph);
+    }
+
+    if (node.design case final service?) {
+      final next = await quickEditService(context, base.blueprint, service);
+      if (next != null) apply(next);
+    } else {
+      await ArchitectureBoardInspector.editDependency(
+        context,
+        base.blueprint,
+        node.object,
+        ArchitectureDependency.read(node.object),
+        apply,
+      );
+    }
+  }
+
+  Future<void> _related(BoardNode node) async {
+    final base = widget.snapshot;
+    final result = await browseBoardRelations(context, _cachedGraph, node);
+    if (!mounted || result == null || base != widget.snapshot) return;
+    afterDiscard(() {
+      _requestLocation();
+      _select(result);
+    });
+  }
+
+  Future<void> _nodeIssues(BoardNode node) async {
+    final base = widget.snapshot;
+    final result = await browseBoardIssues(context, node);
+    if (!mounted || result == null || base != widget.snapshot) return;
+    afterDiscard(() {
+      final target = locateBoardDiagnostic(_design, result);
+      _showDeployment =
+          target?.section == BoardSection.process ||
+          target?.section == BoardSection.instanceGroup;
+      if (target != null && !_showDeployment) _requestLocation();
+      _select(target ?? boardTarget(BoardSection.issues));
+    });
   }
 
   void _resizeNode(BoardNode node, BoardCardSize size, BoardGraph graph, BoardLayout layout) {
@@ -902,7 +1031,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     String? heading,
   }) async {
     final snapshot = widget.snapshot;
-    final target = await findBoardObject(
+    final result = await findBoardObject(
       context,
       graph,
       deployment: between == null && overlapping == null
@@ -912,17 +1041,22 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
       overlapping: overlapping,
       heading: heading,
       selectedId: _selected?.id,
+      selectedNodes: _layoutSelection(graph),
     );
-    if (mounted && target != null && widget.snapshot == snapshot) {
-      afterDiscard(() {
-        final showDeployment =
-            target.section == BoardSection.process ||
-            target.section == BoardSection.instanceGroup;
-        _showDeployment = showDeployment;
-        if (!showDeployment) _locateRequest++;
-        _select(target);
-      });
+    if (!mounted || result == null || widget.snapshot != snapshot) return;
+    final target = result.target;
+    if (target == null) {
+      _selectNodes(result.nodes, graph, locate: true);
+      return;
     }
+    afterDiscard(() {
+      final showDeployment =
+          target.section == BoardSection.process ||
+          target.section == BoardSection.instanceGroup;
+      _showDeployment = showDeployment;
+      if (!showDeployment) _requestLocation();
+      _select(target);
+    });
   }
 
   void _saveLink(BlueprintDocument next, BoardGraph graph) {
@@ -1274,7 +1408,10 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _toolbar(context, graph),
+            LayoutBuilder(
+              builder: (context, constraints) =>
+                  _toolbar(context, graph, _showInspector(constraints.maxWidth)),
+            ),
             if (layout == null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -1304,7 +1441,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     );
   }
 
-  Widget _toolbar(BuildContext context, BoardGraph graph) => Padding(
+  Widget _toolbar(BuildContext context, BoardGraph graph, bool open) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
     child: Wrap(
       spacing: 7,
@@ -1451,13 +1588,11 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         ),
         IconButton(
           key: const ValueKey('board-toggle-inspector'),
-          tooltip: '显示或收起属性',
-          onPressed: () => setState(
-            () => _inspectorOpen =
-                !(_inspectorOpen ??
-                    (!_narrow || _selected != null || _pending != null)),
-          ),
+          tooltip: open ? '收起属性栏' : '展开属性栏',
+          onPressed: () => setState(() => _inspectorOpen = !open),
+          isSelected: open,
           icon: const Icon(Icons.view_sidebar_outlined),
+          selectedIcon: const Icon(Icons.view_sidebar),
         ),
         PopupMenuButton<String>(
           tooltip: '画板工具',
@@ -1526,8 +1661,13 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
         'F　定位选中对象或选区　　0　适配全图\n'
         '+ / −　放大或缩小画板\n'
         '方向键　移动 1 个画板单位，按住 Shift 移动 10 个单位\n'
-        'Ctrl+单击　增减选区\n'
+        'Ctrl+A　全选节点　　Ctrl+单击　增减选区\n'
+        '查找时可批量选中匹配的节点，或加入已有选区。\n'
+        '多选后可排成行、列或网格，按 Ctrl+Z 整组撤销。\n'
+        '点击选区列表中的节点可单独查看，按 F 回到整组。\n'
         'Shift+F10　打开节点菜单\n'
+        'F2　快速编辑选中的服务或可配置组件\n'
+        '拖动面板分隔线调整宽度，双击可恢复默认宽度。\n'
         'Ctrl+Z / Ctrl+Y　撤销 / 重做画板修改\n'
         'Delete　删除选中对象\n'
         'Esc　取消连线、框选或选中\n\n'
@@ -1543,6 +1683,7 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     Widget topology(double inset) => ArchitectureBoardScene(
       graph: graph,
       locateRequest: _locateRequest,
+      locateMember: _locateMember,
       rightInset: inset,
       keepEditorFocus: () => hasUncommittedChanges,
       emptyActions: Wrap(
@@ -1584,6 +1725,8 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
           afterDiscard(() => _createPortTarget(source, at, graph)),
       onOpenInsertMenu: (global, at) => _insertAt(global, at, graph),
       onOpenNodeMenu: _openNodeMenu,
+      onQuickEdit: _quickEdit,
+      onNodeIssues: _nodeIssues,
       onOpenEdgeMenu: (edge, global, overlapping) =>
           _edgeMenu(edge, global, graph, overlapping),
       onSelectOverlapping: (ids) => _find(graph, overlapping: ids),
@@ -1636,73 +1779,98 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
             onRemoveLink: (link) =>
                 afterDiscard(() => _remove(link, graph, link: true)),
             onRemoveDependency: (object) => _remove(object, graph, link: false),
+            onQuickEdit: _quickEdit,
+            onRelated: _related,
+            onIssues: _nodeIssues,
+            onLocate: () => setState(() => _requestLocation()),
           );
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 920;
-        _narrow = !wide;
-        final open =
-            _inspectorOpen ?? (wide || _selected != null || _pending != null);
-        final panel = _inspectorWidth.clamp(
+        final open = _showInspector(constraints.maxWidth);
+        final maxPanel = (constraints.maxWidth - (wide ? 492 : 172)).clamp(
           300.0,
-          constraints.maxWidth.clamp(300.0, 540.0),
+          580.0,
         );
+        final panel = _inspectorWidth.clamp(300.0, maxPanel);
         final relation = _showDeployment
             ? graph.relationships[_selected?.id]
             : null;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              right: wide && open ? panel + 1 : 0,
-              child: scene(!wide && open ? panel : 0),
-            ),
-            Positioned(
-              right: 0,
-              top: 0,
-              bottom: 0,
-              width: panel,
-              child: Visibility(
-                visible: open,
-                maintainState: true,
-                child: Material(
-                  elevation: wide ? 0 : 8,
-                  child: Column(
-                    children: [
-                      if (relation != null)
-                        TextButton.icon(
-                          onPressed: () =>
-                              setState(() => _showDeployment = false),
-                          icon: const Icon(Icons.hub_outlined),
-                          label: Text('回到逻辑图 · ${relation.direction}'),
-                        ),
-                      Expanded(child: inspector),
-                    ],
-                  ),
+        final menuNode = graph.nodeForTarget(_contextId);
+        return MenuAnchor(
+          key: _menuAnchor,
+          controller: _menu,
+          onClose: () => _contextId = null,
+          menuChildren: menuNode == null
+              ? const []
+              : boardNodeMenu(
+                  node: menuNode,
+                  graph: graph,
+                  editable: layout != null,
+                  selection: _selectedNodes,
+                  invoke: (action) =>
+                      _runNodeAction(menuNode, action, graph, layout),
                 ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                right: wide && open ? panel + 1 : 0,
+                child: scene(!wide && open ? panel : 0),
               ),
-            ),
-            if (open)
               Positioned(
-                right: panel - 3,
+                right: 0,
                 top: 0,
                 bottom: 0,
-                width: 7,
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.resizeColumn,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onHorizontalDragUpdate: (d) => setState(
-                      () => _inspectorWidth = (panel - d.delta.dx).clamp(
-                        300.0,
-                        540.0,
-                      ),
+                width: panel,
+                child: Visibility(
+                  visible: open,
+                  maintainState: true,
+                  child: Material(
+                    elevation: wide ? 0 : 8,
+                    child: Column(
+                      children: [
+                        if (relation != null)
+                          TextButton.icon(
+                            onPressed: () =>
+                                setState(() => _showDeployment = false),
+                            icon: const Icon(Icons.hub_outlined),
+                            label: Text('回到逻辑图 · ${relation.direction}'),
+                          ),
+                        Expanded(child: inspector),
+                      ],
                     ),
-                    child: const Center(child: VerticalDivider(width: 1)),
                   ),
                 ),
               ),
-          ],
+              if (open)
+                Positioned(
+                  right: panel - 6,
+                  top: 0,
+                  bottom: 0,
+                  child: WorkbenchPanelDivider(
+                    key: const ValueKey('board-resize-inspector'),
+                    label: '属性栏',
+                    width: panel,
+                    onReset: () => setState(() => _inspectorWidth = 350),
+                    onResize: (value) => setState(
+                      () => _inspectorWidth = value.clamp(300.0, maxPanel),
+                    ),
+                  ),
+                )
+              else
+                Positioned(
+                  top: 16,
+                  right: 0,
+                  child: WorkbenchPanelTab(
+                    key: const ValueKey('board-reopen-inspector'),
+                    label: '属性',
+                    pending: hasUncommittedChanges || _pending != null,
+                    onPressed: _revealInspector,
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );
@@ -1726,58 +1894,27 @@ class ArchitectureBoardState extends State<ArchitectureBoard> {
     ));
   }
 
-  Widget _layoutInspector(BoardGraph graph, BoardLayout? layout) => ListView(
-    key: const ValueKey('board-multi-selection'),
-    padding: const EdgeInsets.all(16),
-    children: [
-      Text(
-        '已选择 ${_selectedNodes.length} 个节点',
-        style: Theme.of(context).textTheme.titleMedium,
-      ),
-      const SizedBox(height: 12),
-      Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        children: [
-          OutlinedButton(
-            key: const ValueKey('board-align-left'),
-            onPressed: layout == null
-                ? null
-                : () => _alignNodes(graph, layout, horizontal: true),
-            child: const Text('左对齐'),
-          ),
-          OutlinedButton(
-            key: const ValueKey('board-align-top'),
-            onPressed: layout == null
-                ? null
-                : () => _alignNodes(graph, layout, horizontal: false),
-            child: const Text('顶对齐'),
-          ),
-          TextButton(onPressed: () => _select(null), child: const Text('清除选择')),
-        ],
-      ),
-      for (final id in _selectedNodes)
-        if (graph.nodeForTarget(id) case final node?)
-          ListTile(dense: true, title: Text(node.name), subtitle: Text(id)),
-    ],
-  );
+  Widget _layoutInspector(BoardGraph graph, BoardLayout? layout) =>
+      BoardSelectionInspector(
+        graph: graph,
+        selected: _selectedNodes,
+        onFind: () => _find(graph),
+        onLocate: (id) => setState(() => _requestLocation(id)),
+        onSelect: (ids) => _selectNodes(ids, graph),
+        onCopy: layout == null ? null : () => _copySelection(graph),
+        onToggleFixed: layout == null ? null : () => _toggleFixed(graph),
+        onArrange: layout == null
+            ? null
+            : (action) => _arrange(graph, layout, action),
+      );
 
-  void _alignNodes(
-    BoardGraph graph,
-    BoardLayout layout, {
-    required bool horizontal,
-  }) {
-    final positions = {
-      for (final id in _selectedNodes) id: graph.positions[id]!,
-    };
-    final offset = positions.values
-        .map((point) => horizontal ? point.dx : point.dy)
-        .reduce(math.min);
-    _moveNodes(graph, layout, {
-      for (final entry in positions.entries)
-        entry.key: horizontal
-            ? Offset(offset, entry.value.dy)
-            : Offset(entry.value.dx, offset),
-    });
+  void _arrange(BoardGraph graph, BoardLayout layout, BoardArrangement action) {
+    final positions = arrangeBoardSelection(graph, _selectedNodes, action);
+    if (positions == null) {
+      _report('画板上没有足够的空间。请减少选中的节点或换一种排列方式。');
+      return;
+    }
+    if (action.packs) setState(() => _requestLocation());
+    _moveNodes(graph, layout, positions);
   }
 }

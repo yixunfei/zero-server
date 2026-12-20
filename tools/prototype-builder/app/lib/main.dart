@@ -25,6 +25,7 @@ import 'draft_recovery.dart';
 import 'generation_outcome.dart';
 import 'project_write_dialog.dart';
 import 'overview_panel.dart';
+import 'workbench_panel_controls.dart';
 import 'project_requirements_step.dart';
 import 'quick_start_runtime_draft_dialog.dart';
 import 'scenario_catalog_step.dart';
@@ -186,6 +187,10 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
   final _boardHistory = BoardHistory();
   var _boardKey = GlobalKey<ArchitectureBoardState>();
   bool _expandedNavigation = false;
+  bool _formNavigation = true;
+  bool _showOverview = true;
+  double _navigationWidth = 296;
+  double _overviewWidth = 286;
   bool _boardVisible = false;
   bool _boardOpened = false;
   bool _boardPreferred = false;
@@ -1480,30 +1485,58 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
     final awaitingSource = readiness.ready && _sourceReviewRequired;
     _recovery?.observe(_fileSignature, _dirty, () => _fileBlueprint);
     final starting = !_boardVisible && _step == 0 && _isFreshBlankDraft;
+    final navigationOpen = _boardVisible
+        ? _expandedNavigation
+        : _formNavigation;
+    final navMax = (width - 500).clamp(224.0, 396.0);
+    final navWidth = _navigationWidth.clamp(224.0, navMax);
     final workbench = Scaffold(
       body: SafeArea(
         child: Row(
           children: [
-            WorkbenchSidebar(
-              starting: starting,
-              collapsed: _boardVisible && !_expandedNavigation,
-              onToggle: _boardVisible
-                  ? () => setState(
-                      () => _expandedNavigation = !_expandedNavigation,
-                    )
-                  : null,
-              currentStep: _step,
-              blueprint: _blueprint,
-              catalog: _catalog,
-              plan: plan,
-              readiness: readiness,
-              awaitingSource: awaitingSource,
-              serviceAssembly: ServiceAssemblyPlan.applies(_blueprint)
-                  ? _serviceAssembly()
-                  : null,
-              onStepSelected: (index) =>
-                  _afterBoardEdits(() => _goToStepIndex(index)),
-              onQuickStart: _openQuickStart,
+            Stack(
+              children: [
+                WorkbenchSidebar(
+                  starting: starting,
+                  width: navWidth,
+                  collapsed: !navigationOpen,
+                  onToggle: () => setState(() {
+                    if (_boardVisible) {
+                      _expandedNavigation = !_expandedNavigation;
+                    } else {
+                      _formNavigation = !_formNavigation;
+                    }
+                  }),
+                  currentStep: _step,
+                  blueprint: _blueprint,
+                  catalog: _catalog,
+                  plan: plan,
+                  readiness: readiness,
+                  awaitingSource: awaitingSource,
+                  serviceAssembly: ServiceAssemblyPlan.applies(_blueprint)
+                      ? _serviceAssembly()
+                      : null,
+                  onStepSelected: (index) =>
+                      _afterBoardEdits(() => _goToStepIndex(index)),
+                  onQuickStart: _openQuickStart,
+                ),
+                if (navigationOpen)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: WorkbenchPanelDivider(
+                      key: const ValueKey('workbench-resize-navigation'),
+                      left: true,
+                      label: '阶段导航',
+                      width: navWidth,
+                      onReset: () => setState(() => _navigationWidth = 296),
+                      onResize: (value) => setState(
+                        () => _navigationWidth = value.clamp(224.0, navMax),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             Expanded(
               child: Column(
@@ -1511,6 +1544,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
                   WorkbenchHeader(
                     starting: starting,
                     draftStatus: _draft.status(_fileSignature),
+                    hasPendingInput: _draft.staged,
                     step: step,
                     stepIndex: _step,
                     blueprint: _blueprint,
@@ -1639,19 +1673,34 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
                                         ),
                                       ),
                                       if (width >= 1280 && !starting)
-                                        OverviewPanel(
-                                          blueprint: _blueprint,
-                                          plan: plan,
-                                          readiness: readiness,
-                                          awaitingSource: awaitingSource,
-                                          onOpenStep: _openStep,
-                                          onOpenArchitectureOverview:
-                                              _openArchitectureOverview,
-                                          onOpenQuickStart: _openQuickStart,
-                                          onRestartQuickStart:
-                                              _quickStartVisible
-                                              ? null
-                                              : _restartQuickStart,
+                                        WorkbenchOverview(
+                                          open: _showOverview,
+                                          width: _overviewWidth,
+                                          maxWidth: (contentWidth - 660).clamp(
+                                            252.0,
+                                            420.0,
+                                          ),
+                                          onToggle: () => setState(
+                                            () =>
+                                                _showOverview = !_showOverview,
+                                          ),
+                                          onResize: (value) => setState(
+                                            () => _overviewWidth = value,
+                                          ),
+                                          child: OverviewPanel(
+                                            blueprint: _blueprint,
+                                            plan: plan,
+                                            readiness: readiness,
+                                            awaitingSource: awaitingSource,
+                                            onOpenStep: _openStep,
+                                            onOpenArchitectureOverview:
+                                                _openArchitectureOverview,
+                                            onOpenQuickStart: _openQuickStart,
+                                            onRestartQuickStart:
+                                                _quickStartVisible
+                                                ? null
+                                                : _restartQuickStart,
+                                          ),
                                         ),
                                     ],
                                   ),
@@ -1821,6 +1870,7 @@ class _PrototypeWorkbenchState extends State<PrototypeWorkbench> {
           onRuntimeStarter: _applyRuntimeStarter,
           hasExistingDesign: _hasDraftStructure,
           onStartBlank: _startBlank,
+          onResumeBoard: _hasDraftStructure && !_generating ? _openBoard : null,
           onDescribe: () {
             _openBoard();
             WidgetsBinding.instance.addPostFrameCallback((_) {

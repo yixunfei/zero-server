@@ -14,6 +14,7 @@ enum WorkbenchExportAction { blueprint, catalog }
 /// 左侧五阶段导航：显示用户任务和真实进度，目录细项留在阶段内部。
 class WorkbenchSidebar extends StatelessWidget {
   final bool collapsed;
+  final double width;
   final VoidCallback? onToggle;
   final int currentStep;
   final BlueprintDocument blueprint;
@@ -30,6 +31,7 @@ class WorkbenchSidebar extends StatelessWidget {
     super.key,
     required this.currentStep,
     this.collapsed = false,
+    this.width = 296,
     this.onToggle,
     required this.blueprint,
     required this.catalog,
@@ -53,6 +55,7 @@ class WorkbenchSidebar extends StatelessWidget {
             children: [
               const SizedBox(height: 12),
               IconButton(
+                key: const ValueKey('workbench-toggle-navigation'),
                 tooltip: '展开阶段导航',
                 onPressed: onToggle,
                 icon: const Icon(Icons.menu),
@@ -83,18 +86,12 @@ class WorkbenchSidebar extends StatelessWidget {
       );
     }
     return Container(
-      width: 296,
+      width: width,
       color: context.workbenchColors.surfaceContainerLowest,
       padding: const EdgeInsets.fromLTRB(16, 20, 10, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (onToggle != null)
-            IconButton(
-              tooltip: '收起阶段导航',
-              onPressed: onToggle,
-              icon: const Icon(Icons.menu_open),
-            ),
           _brand(context),
           const SizedBox(height: 18),
           Expanded(child: _stepList(context)),
@@ -128,9 +125,18 @@ class WorkbenchSidebar extends StatelessWidget {
             const Expanded(
               child: Text(
                 '服务端原型工作台',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               ),
             ),
+            if (onToggle != null)
+              IconButton(
+                key: const ValueKey('workbench-toggle-navigation'),
+                tooltip: '收起阶段导航',
+                onPressed: onToggle,
+                icon: const Icon(Icons.menu_open),
+              ),
           ],
         ),
         const SizedBox(height: 8),
@@ -175,6 +181,12 @@ class WorkbenchSidebar extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: selected
                       ? context.workbenchColors.primaryContainer
+                      : null,
+                  border: selected
+                      ? Border.all(
+                          color: colors.primary,
+                          strokeAlign: BorderSide.strokeAlignOutside,
+                        )
                       : null,
                   borderRadius: BorderRadius.circular(5),
                 ),
@@ -248,12 +260,25 @@ class WorkbenchSidebar extends StatelessWidget {
   ) {
     final color = switch (progress.state) {
       WorkbenchStepState.optional => context.workbenchColors.onSurfaceVariant,
-      WorkbenchStepState.todo => context.workbenchColors.onSurfaceVariant,
+      WorkbenchStepState.todo =>
+        selected
+            ? context.workbenchWarning
+            : context.workbenchColors.onSurfaceVariant,
       WorkbenchStepState.started =>
         selected ? accent : context.workbenchColors.primary,
       WorkbenchStepState.blocked => context.workbenchWarning,
     };
-    return Text(progress.label, style: TextStyle(fontSize: 10, color: color));
+    final attention =
+        selected && progress.state == WorkbenchStepState.todo ||
+        progress.state == WorkbenchStepState.blocked;
+    return Text(
+      progress.label,
+      style: TextStyle(
+        fontSize: 11,
+        fontWeight: attention ? FontWeight.w700 : FontWeight.w500,
+        color: color,
+      ),
+    );
   }
 
   Widget _status(BuildContext context) {
@@ -327,6 +352,7 @@ class WorkbenchHeader extends StatelessWidget {
   final VoidCallback onNext;
   final VoidCallback onOverview;
   final String draftStatus;
+  final bool hasPendingInput;
   final bool boardVisible;
   final VoidCallback? onToggleBoard;
   final VoidCallback onPreview;
@@ -353,6 +379,7 @@ class WorkbenchHeader extends StatelessWidget {
     required this.onNext,
     required this.onOverview,
     this.draftStatus = '',
+    this.hasPendingInput = false,
     this.boardVisible = false,
     this.onToggleBoard,
     required this.onPreview,
@@ -376,12 +403,128 @@ class WorkbenchHeader extends StatelessWidget {
   Widget _buildHeader(BuildContext context, double width) {
     final colors = Theme.of(context).colorScheme;
     final compact = width < 1100;
-    final veryCompact = width < 900;
+    final veryCompact = width < 1000;
     final useActionMenu = width < 500;
     final showSettingsDefaults = !useActionMenu && onGenerationDefaults != null;
     final requirements = BlueprintRequirementSummary.fromBlueprint(blueprint);
+    final splitActions = width >= 500 && width < 680;
+    final tools = <Widget>[
+      if (!useActionMenu)
+        IconButton(
+          tooltip: '最近生成结果（本次会话）',
+          onPressed: onGenerationResult,
+          icon: const Icon(Icons.task_alt_outlined),
+        ),
+      if (!useActionMenu) ...[
+        IconButton(
+          tooltip: '架构总览',
+          onPressed: onOverview,
+          icon: const Icon(Icons.account_tree_outlined),
+        ),
+        IconButton(
+          tooltip: '打开草稿',
+          onPressed: onOpenDraft,
+          icon: const Icon(Icons.folder_open_outlined),
+        ),
+      ],
+      if (onAppearanceChanged != null || showSettingsDefaults)
+        PopupMenuButton<Object>(
+          key: const ValueKey('workbench-appearance'),
+          tooltip: showSettingsDefaults ? '工作台设置' : '外观',
+          icon: Icon(
+            showSettingsDefaults
+                ? Icons.settings_outlined
+                : Icons.brightness_6_outlined,
+          ),
+          onSelected: (action) {
+            if (action is ThemeMode) {
+              onAppearanceChanged?.call(action);
+            } else {
+              onGenerationDefaults?.call();
+            }
+          },
+          itemBuilder: (_) => [
+            if (onAppearanceChanged != null) ...[
+              for (final mode in ThemeMode.values)
+                CheckedPopupMenuItem(
+                  key: ValueKey('workbench-appearance:${mode.name}'),
+                  value: mode,
+                  checked: mode == appearance,
+                  child: Text(appearanceLabel(mode)),
+                ),
+              if (showSettingsDefaults) const PopupMenuDivider(),
+            ],
+            if (showSettingsDefaults)
+              const PopupMenuItem(
+                key: ValueKey('workbench-generation-defaults'),
+                value: 'defaults',
+                child: Text('生成默认方案'),
+              ),
+          ],
+        ),
+      TextFieldTapRegion(
+        child: IconButton(
+          tooltip: '导入蓝图 JSON',
+          onPressed: onImport,
+          icon: const Icon(Icons.file_open_outlined),
+        ),
+      ),
+    ];
+    final files = <Widget>[
+      if (useActionMenu)
+        _actionMenu()
+      else ...[
+        PopupMenuButton<WorkbenchExportAction>(
+          tooltip: '导出蓝图或目录',
+          onSelected: (action) => switch (action) {
+            WorkbenchExportAction.blueprint => onExportBlueprint(),
+            WorkbenchExportAction.catalog => onExportCatalog(),
+          },
+          itemBuilder: (context) => const [
+            PopupMenuItem(
+              value: WorkbenchExportAction.blueprint,
+              child: Text('蓝图与组合报告'),
+            ),
+            PopupMenuItem(
+              value: WorkbenchExportAction.catalog,
+              child: Text('完整选项目录快照'),
+            ),
+          ],
+          icon: const Icon(Icons.file_download_outlined),
+        ),
+        IconButton(
+          tooltip: '预览蓝图 JSON',
+          onPressed: onPreview,
+          icon: const Icon(Icons.data_object_outlined),
+        ),
+        if (!splitActions) const SizedBox(width: 4),
+        IconButton(
+          tooltip: '上一步',
+          onPressed: _previousAction,
+          icon: const Icon(Icons.chevron_left),
+        ),
+        IconButton(
+          tooltip: '下一步',
+          onPressed: _nextAction,
+          icon: const Icon(Icons.chevron_right),
+        ),
+      ],
+      if (!splitActions) const SizedBox(width: 4),
+      if (compact)
+        IconButton(
+          tooltip: '保存草稿',
+          onPressed: onSave,
+          icon: const Icon(Icons.save_outlined),
+        )
+      else
+        FilledButton.icon(
+          onPressed: onSave,
+          icon: const Icon(Icons.save_outlined, size: 17),
+          label: const Text('保存草稿'),
+        ),
+    ];
     return Container(
-      height: 78,
+      height: splitActions ? 88 : 78,
       padding: EdgeInsets.symmetric(horizontal: widePadding(width)),
       decoration: BoxDecoration(
         border: Border(
@@ -392,18 +535,28 @@ class WorkbenchHeader extends StatelessWidget {
         data: IconButtonThemeData(
           style: veryCompact
               ? IconButton.styleFrom(
-                  minimumSize: width < 540
+                  minimumSize: width < 680
                       ? const Size.square(36)
                       : const Size.square(40),
-                  padding: EdgeInsets.all(width < 540 ? 6 : 8),
+                  padding: EdgeInsets.all(width < 680 ? 6 : 8),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 )
               : null,
         ),
         child: Row(
           children: [
-            Icon(step.icon, color: colors.primary, size: 22),
-            const SizedBox(width: 12),
+            if (onToggleBoard != null) ...[
+              _boardButton(width),
+              SizedBox(width: width < 580 ? 8 : 16),
+            ],
+            if (width >= 800 || onToggleBoard == null) ...[
+              Icon(
+                boardVisible ? Icons.account_tree_outlined : step.icon,
+                color: colors.primary,
+                size: 22,
+              ),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -428,14 +581,19 @@ class WorkbenchHeader extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: context.workbenchColors.onSurfaceVariant,
+                      color: hasPendingInput
+                          ? context.workbenchWarning
+                          : context.workbenchColors.onSurfaceVariant,
+                      fontWeight: hasPendingInput
+                          ? FontWeight.w700
+                          : FontWeight.w500,
                       fontSize: 12,
                     ),
                   ),
                 ],
               ),
             ),
-            if (!veryCompact && !starting) ...[
+            if (width >= 1200 && !starting) ...[
               if (boardVisible)
                 Text(
                   '${blueprint.architecture.roles.length} 个服务 · ${blueprint.architecture.moduleInstances.length} 个模块',
@@ -472,6 +630,8 @@ class WorkbenchHeader extends StatelessWidget {
                     ),
                   ),
                 ),
+            ],
+            if (!veryCompact && !starting) ...[
               _Metric(
                 label: '阻断',
                 value: '${readiness.blockers.length}',
@@ -488,142 +648,52 @@ class WorkbenchHeader extends StatelessWidget {
               ),
               const SizedBox(width: 10),
             ],
-            if (!useActionMenu)
-              IconButton(
-                tooltip: '最近生成结果（本次会话）',
-                onPressed: onGenerationResult,
-                icon: const Icon(Icons.task_alt_outlined),
-              ),
-            if (onToggleBoard != null)
-              if (compact)
-                IconButton(
-                  key: const ValueKey('workbench-architecture-board'),
-                  tooltip: boardVisible ? '返回五阶段表单' : '打开架构画板',
-                  isSelected: boardVisible,
-                  onPressed: onToggleBoard,
-                  icon: const Icon(Icons.space_dashboard_outlined),
-                  selectedIcon: const Icon(Icons.view_list_outlined),
-                )
-              else
-                TextButton.icon(
-                  key: const ValueKey('workbench-architecture-board'),
-                  onPressed: onToggleBoard,
-                  icon: Icon(
-                    boardVisible
-                        ? Icons.view_list_outlined
-                        : Icons.space_dashboard_outlined,
-                    size: 18,
-                  ),
-                  label: Text(boardVisible ? '五阶段表单' : '架构画板'),
-                ),
-            if (!useActionMenu) ...[
-              IconButton(
-                tooltip: '架构总览',
-                onPressed: onOverview,
-                icon: const Icon(Icons.account_tree_outlined),
-              ),
-              IconButton(
-                tooltip: '打开草稿',
-                onPressed: onOpenDraft,
-                icon: const Icon(Icons.folder_open_outlined),
-              ),
-            ],
-            if (onAppearanceChanged != null || showSettingsDefaults)
-              PopupMenuButton<Object>(
-                key: const ValueKey('workbench-appearance'),
-                tooltip: showSettingsDefaults ? '工作台设置' : '外观',
-                icon: Icon(
-                  showSettingsDefaults
-                      ? Icons.settings_outlined
-                      : Icons.brightness_6_outlined,
-                ),
-                onSelected: (action) {
-                  if (action is ThemeMode) {
-                    onAppearanceChanged?.call(action);
-                  } else {
-                    onGenerationDefaults?.call();
-                  }
-                },
-                itemBuilder: (_) => [
-                  if (onAppearanceChanged != null) ...[
-                    for (final mode in ThemeMode.values)
-                      CheckedPopupMenuItem(
-                        key: ValueKey('workbench-appearance:${mode.name}'),
-                        value: mode,
-                        checked: mode == appearance,
-                        child: Text(appearanceLabel(mode)),
-                      ),
-                    if (showSettingsDefaults) const PopupMenuDivider(),
-                  ],
-                  if (showSettingsDefaults)
-                    const PopupMenuItem(
-                      key: ValueKey('workbench-generation-defaults'),
-                      value: 'defaults',
-                      child: Text('生成默认方案'),
-                    ),
+            if (splitActions)
+              Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: tools),
+                  Row(mainAxisSize: MainAxisSize.min, children: files),
                 ],
-              ),
-            TextFieldTapRegion(
-              child: IconButton(
-                tooltip: '导入蓝图 JSON',
-                onPressed: onImport,
-                icon: const Icon(Icons.file_open_outlined),
-              ),
-            ),
-            if (useActionMenu)
-              _actionMenu()
-            else ...[
-              PopupMenuButton<WorkbenchExportAction>(
-                tooltip: '导出蓝图或目录',
-                onSelected: (action) => switch (action) {
-                  WorkbenchExportAction.blueprint => onExportBlueprint(),
-                  WorkbenchExportAction.catalog => onExportCatalog(),
-                },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(
-                    value: WorkbenchExportAction.blueprint,
-                    child: Text('蓝图与组合报告'),
-                  ),
-                  PopupMenuItem(
-                    value: WorkbenchExportAction.catalog,
-                    child: Text('完整选项目录快照'),
-                  ),
-                ],
-                icon: const Icon(Icons.file_download_outlined),
-              ),
-              IconButton(
-                tooltip: '预览蓝图 JSON',
-                onPressed: onPreview,
-                icon: const Icon(Icons.data_object_outlined),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: '上一步',
-                onPressed: _previousAction,
-                icon: const Icon(Icons.chevron_left),
-              ),
-              IconButton(
-                tooltip: '下一步',
-                onPressed: _nextAction,
-                icon: const Icon(Icons.chevron_right),
-              ),
-            ],
-            const SizedBox(width: 4),
-            if (compact)
-              IconButton(
-                tooltip: '保存草稿',
-                onPressed: onSave,
-                icon: const Icon(Icons.save_outlined),
               )
-            else
-              FilledButton.icon(
-                onPressed: onSave,
-                icon: const Icon(Icons.save_outlined, size: 17),
-                label: const Text('保存草稿'),
-              ),
+            else ...[
+              ...tools,
+              ...files,
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  Widget _boardButton(double width) {
+    final narrow = width < 640;
+    final padding = EdgeInsets.symmetric(horizontal: narrow ? 10 : 18);
+    const key = ValueKey('workbench-architecture-board');
+    return Tooltip(
+      message: boardVisible ? '返回五阶段表单' : '打开架构画板',
+      child: boardVisible
+          ? OutlinedButton.icon(
+              key: key,
+              style: OutlinedButton.styleFrom(padding: padding),
+              onPressed: onToggleBoard,
+              icon: const Icon(Icons.view_list_outlined, size: 18),
+              label: Text(narrow ? '表单' : '五阶段表单'),
+            )
+          : FilledButton.icon(
+              key: key,
+              style: FilledButton.styleFrom(
+                padding: padding,
+                minimumSize: const Size(0, 44),
+              ),
+              onPressed: onToggleBoard,
+              icon: const Icon(Icons.schema_outlined, size: 19),
+              label: const Text(
+                '架构画板',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+            ),
     );
   }
 
@@ -656,7 +726,11 @@ class WorkbenchHeader extends StatelessWidget {
     ],
   );
 
-  double widePadding(double width) => width < 900 ? 18 : 30;
+  double widePadding(double width) => width < 600
+      ? 8
+      : width < 1000
+      ? 18
+      : 30;
 }
 
 class _Metric extends StatelessWidget {

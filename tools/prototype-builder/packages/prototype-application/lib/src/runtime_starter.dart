@@ -13,6 +13,7 @@ enum RuntimeStarterGroup {
   sessions('对局与会话'),
   worlds('世界与模拟'),
   asynchronous('异步与周边'),
+  collaboration('协作与内容'),
   infrastructure('多服务');
 
   const RuntimeStarterGroup(this.label);
@@ -52,6 +53,15 @@ enum RuntimeStarter {
   social(RuntimeStarterGroup.asynchronous, '大厅 / 社交 / 排行周边',
       '双入口接入，按需在画板分配聊天、排行或推送模块。',
       transports: ['tcp', 'websocket']),
+  workspace(RuntimeStarterGroup.collaboration, '浏览器协作 / 共享会话',
+      'WebSocket 接入与协作服务在同一进程，通过本地调用分开处理客户端接入和会话请求。',
+      transports: ['websocket'], worker: '协作服务'),
+  sharedContent(RuntimeStarterGroup.collaboration, '跨端创作 / 共享内容',
+      'TCP 和 WebSocket 共用接入服务，内容服务通过 PostgreSQL 保存持久状态。',
+      transports: ['tcp', 'websocket'], worker: '内容服务', persistent: true),
+  browserGateway(RuntimeStarterGroup.infrastructure, '网页网关 / 独立查询',
+      'WebSocket 网关通过 Kafka 调用独立查询进程，预设只读请求和超时。',
+      transports: ['websocket'], worker: '查询服务', kafka: true),
   distributed(RuntimeStarterGroup.infrastructure, '网关与独立业务进程',
       '两个独立进程通过 Kafka 执行有期限的只读 RPC。',
       worker: '业务服务', kafka: true);
@@ -79,6 +89,42 @@ enum RuntimeStarter {
   static const fastCacheId = 'cache-fast';
   static const fastCacheDefaultCapacity = 128;
   static const referenceCacheId = 'cache-reference';
+
+  /// 编辑尚未采用的起点。只调整示例自带的监听和显示名，不改变稳定引用。
+  BlueprintDocument customize(BlueprintDocument preview, {
+    required String entryName,
+    String? workerName,
+    required Set<String> listeners,
+  }) {
+    if (listeners.isEmpty != transports.isEmpty ||
+        !const {'tcp', 'websocket'}.containsAll(listeners)) {
+      throw const ProjectGenerationException('在线示例至少需要一个 TCP 或 WebSocket 入口。');
+    }
+    final roles = preview.architecture.roles;
+    if (roles.length != (worker == null ? 1 : 2)) {
+      throw const ProjectGenerationException('示例结构已变化，请重新选择起点。');
+    }
+    const editing = ServiceDesignEditing();
+    var draft = preview;
+    for (final role in roles) {
+      final name = (role == roles.first ? entryName : workerName ?? role.name).trim();
+      if (name == role.name) continue;
+      final design = ServiceDesign.read(role.copyWith(name: name));
+      if (design == null) throw const ProjectGenerationException('示例服务的运行位置尚未明确。');
+      draft = editing.save(draft, design);
+    }
+    for (final transport in const ['tcp', 'websocket']) {
+      final enabled = listeners.contains(transport);
+      final id = 'endpoint.${roles.first.id}.$transport';
+      final present = draft.architecture.endpoints.any((e) => e.id == id);
+      if (enabled == present) continue;
+      draft = editing.configureEndpoint(draft,
+          roleId: roles.first.id, transport: transport, enabled: enabled, endpointId: present ? id : null,
+          security: ServiceEndpointSecurity.plaintext);
+    }
+    _validate(draft);
+    return draft;
+  }
 
   /// 从当前项目信息创建独立设计，沿用空白画板的编辑与准入规则。
   BlueprintDocument create(BlueprintDocument source) {
@@ -157,13 +203,17 @@ enum RuntimeStarter {
       draft =
           const ServiceStateEditing().add(draft, owner: owner, name: '持久状态');
     }
+    _validate(draft);
+    return draft;
+  }
+
+  static void _validate(BlueprintDocument draft) {
     final plan = ServiceAssemblyPlan.resolve(draft);
     if (!plan.valid) {
       throw ProjectGenerationException(
         plan.diagnostics.firstWhere((issue) => issue.blocking).explanation,
       );
     }
-    return draft;
   }
 
   static BlueprintDocument _addService(BlueprintDocument draft, String name,

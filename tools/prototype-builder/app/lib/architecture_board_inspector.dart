@@ -9,9 +9,12 @@ import 'kafka_merge_dialog.dart';
 
 import 'architecture_board_deployment.dart';
 import 'architecture_board_model.dart';
+import 'architecture_board_overview.dart';
 import 'architecture_board_port_editor.dart';
 import 'architecture_relationship_editor.dart';
 import 'blueprint_editing.dart';
+import 'connection_options.dart';
+import 'preset_input.dart';
 import 'local_cache_capacity_editor.dart';
 import 'service_module_editor.dart';
 import 'runtime_boundary_editor.dart';
@@ -44,6 +47,10 @@ class ArchitectureBoardInspector extends StatelessWidget {
   final ValueChanged<BlueprintObject> onRemoveService;
   final ValueChanged<BlueprintObject> onRemoveLink;
   final ValueChanged<BlueprintObject> onRemoveDependency;
+  final ValueChanged<BoardNode> onQuickEdit;
+  final ValueChanged<BoardNode> onRelated;
+  final ValueChanged<BoardNode> onIssues;
+  final VoidCallback onLocate;
 
   const ArchitectureBoardInspector({
     super.key,
@@ -66,6 +73,10 @@ class ArchitectureBoardInspector extends StatelessWidget {
     required this.onRemoveService,
     required this.onRemoveLink,
     required this.onRemoveDependency,
+    required this.onQuickEdit,
+    required this.onRelated,
+    required this.onIssues,
+    required this.onLocate,
   });
 
   ArchitectureBlueprint get _architecture => blueprint.architecture;
@@ -78,10 +89,7 @@ class ArchitectureBoardInspector extends StatelessWidget {
     final target = selection;
     final pending = pendingLink;
     final focused = target?.issue;
-    final diagnostics = readiness.blockers
-        .map((entry) => entry.diagnostic)
-        .whereType<Diagnostic>()
-        .toList();
+    final diagnostics = graph.diagnostics;
     final issue = focused == null
         ? null
         : diagnostics
@@ -131,6 +139,9 @@ class ArchitectureBoardInspector extends StatelessWidget {
             ],
           );
     final relation = graph.relationships[link?.id];
+    final node = pending == null && link == null
+        ? graph.nodeForTarget(target?.id)
+        : null;
     final broker = relation == null
         ? null
         : graph.edges.where((e) => e.id == relation.id).firstOrNull?.kafka;
@@ -139,22 +150,33 @@ class ArchitectureBoardInspector extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 12, 9),
-            child: Text(
-              relation == null
-                  ? '属性'
-                  : [
-                      relation.sourceName,
-                      if (broker != null) 'Kafka',
-                      relation.targetName,
-                    ].join(' → '),
-              key: const ValueKey('board-inspector-title'),
-              style: theme.textTheme.titleMedium,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+          if (node != null)
+            BoardInspectorHeader(
+              graph: graph,
+              node: node,
+              issue: issue,
+              onQuickEdit: () => onQuickEdit(node),
+              onRelated: () => onRelated(node),
+              onIssues: () => onIssues(node),
+              onLocate: onLocate,
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 9),
+              child: Text(
+                relation == null
+                    ? '属性'
+                    : [
+                        relation.sourceName,
+                        if (broker != null) 'Kafka',
+                        relation.targetName,
+                      ].join(' → '),
+                key: const ValueKey('board-inspector-title'),
+                style: theme.textTheme.titleMedium,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
           const Divider(height: 1),
           Expanded(
             child:
@@ -217,10 +239,21 @@ class ArchitectureBoardInspector extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
+          '${boardIssueLabel(issue)} · ${issue.code}',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+        Text(
           issue.explanation,
           style: TextStyle(color: theme.colorScheme.error),
         ),
         SelectableText(issue.path, style: theme.textTheme.bodySmall),
+        for (final suggestion in issue.suggestions)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(suggestion, style: theme.textTheme.bodyMedium),
+          ),
         if (peers.length > 1)
           ExpansionTile(
             key: ValueKey((issue.code, issue.path, issue.explanation)),
@@ -420,6 +453,7 @@ class ArchitectureBoardInspector extends StatelessWidget {
             context,
             ownerRef: owner,
             listeners: _listenersOf(owner),
+            protocols: _architecture.protocols,
             onSave: (command) => onEditPort(blueprint, command),
           ),
           icon: const Icon(Icons.add_circle_outline),
@@ -459,6 +493,7 @@ class ArchitectureBoardInspector extends StatelessWidget {
             context,
             ownerRef: port.ownerRef,
             listeners: _listenersOf(port.ownerRef),
+            protocols: _architecture.protocols,
             port: port,
             onSave: (command) => onEditPort(blueprint, command),
           ),
@@ -540,7 +575,6 @@ class ArchitectureBoardInspector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _title(context, node.name),
         Text(node.contextLabel),
         const SizedBox(height: 10),
         _serviceTabs(node, target.section),
@@ -1555,6 +1589,15 @@ class ArchitectureBoardInspector extends StatelessWidget {
     BuildContext context,
     BlueprintObject object,
     ArchitectureDependency? type,
+  ) => editDependency(context, blueprint, object, type, onChanged);
+
+  /// 属性栏和节点快捷操作共用同一套组件校验与编辑命令。
+  static Future<void> editDependency(
+    BuildContext context,
+    BlueprintDocument blueprint,
+    BlueprintObject object,
+    ArchitectureDependency? type,
+    ValueChanged<BlueprintDocument> onChanged,
   ) async {
     var name = object.name;
     final broker = ServiceKafkaBroker.isBroker(object);
@@ -1571,8 +1614,8 @@ class ArchitectureBoardInspector extends StatelessWidget {
     final storedClusterId = object.attributes['expectedClusterId'];
     var clusterId = storedClusterId is String ? storedClusterId : '';
     final brokerEnvironments = broker
-        ? _architecture.environments.where((node) =>
-            ServiceProcessEnvironment.target(_architecture, node.id) != null).toList()
+        ? blueprint.architecture.environments.where((node) =>
+            ServiceProcessEnvironment.target(blueprint.architecture, node.id) != null).toList()
         : <BlueprintObject>[];
     final overrides = object.attributes['environmentBootstrap'];
     final brokerAddresses = <String, String>{
@@ -1606,7 +1649,7 @@ class ArchitectureBoardInspector extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
-        scrollable: postgresql || mongo || nacos || redis || broker,
+        scrollable: true,
         title: Text(
           broker
               ? '配置 Kafka 集群'
@@ -1622,6 +1665,7 @@ class ArchitectureBoardInspector extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextFormField(
+                  key: ValueKey('board-component-name:${object.id}'),
                   initialValue: name,
                   decoration: InputDecoration(
                     labelText: object.kind == 'link' ? '协议或通信方式' : '名称',
@@ -1636,7 +1680,15 @@ class ArchitectureBoardInspector extends StatelessWidget {
                     ('namespace', 'Nacos 命名空间 ID'),
                     ('group', '发现服务分组（可选）'),
                   ])
-                    TextFormField(
+                    if (field == 'serverAddr')
+                      PresetInput(
+                        id: 'nacos-$field:${object.id}',
+                        initial: nacosValues[field] ?? '',
+                        options: localEndpoints(8848),
+                        decoration: InputDecoration(labelText: label),
+                        onChanged: (value) => nacosValues[field] = value.trim(),
+                      )
+                    else TextFormField(
                       key: ValueKey('nacos-$field:${object.id}'),
                       initialValue: nacosValues[field],
                       decoration: InputDecoration(labelText: label),
@@ -1677,9 +1729,12 @@ class ArchitectureBoardInspector extends StatelessWidget {
                       if (!redisCluster) redisReplicas = false;
                     }),
                   ),
-                  TextFormField(
-                    key: ValueKey('redis-endpoint:${object.id}'),
-                    initialValue: redisEndpoint,
+                  PresetInput(
+                    id: 'redis-endpoint:${object.id}',
+                    initial: redisEndpoint,
+                    options: redisCluster
+                        ? const [(label: '本机三节点示例', value: '127.0.0.1:7000,127.0.0.1:7001,127.0.0.1:7002')]
+                        : localEndpoints(6379),
                     decoration: InputDecoration(
                       labelText: redisCluster ? 'Cluster 种子地址' : 'Redis 运行地址',
                       helperText: 'host:port，多个种子用逗号分隔，同一集群只使用 0 号库。',
@@ -1707,7 +1762,15 @@ class ArchitectureBoardInspector extends StatelessWidget {
                     ('database', '数据库'),
                     if (postgresql) ('table', '预建表'),
                   ])
-                    TextFormField(
+                    if (field == 'endpoint')
+                      PresetInput(
+                        id: '$repositoryKey-$field:${object.id}',
+                        initial: repositoryValues[field] ?? '',
+                        options: localEndpoints(postgresql ? 5432 : 27017),
+                        decoration: InputDecoration(labelText: label),
+                        onChanged: (value) => repositoryValues[field] = value.trim(),
+                      )
+                    else TextFormField(
                       key: ValueKey('$repositoryKey-$field:${object.id}'),
                       initialValue: repositoryValues[field],
                       decoration: InputDecoration(labelText: label),
@@ -1722,23 +1785,28 @@ class ArchitectureBoardInspector extends StatelessWidget {
                           : null,
                     ),
                 const SizedBox(height: 12),
-                TextFormField(
+                if (broker)
+                  PresetInput(
+                    id: 'kafka-bootstrap:${object.id}',
+                    initial: setting,
+                    options: localEndpoints(9092),
+                    decoration: const InputDecoration(
+                      labelText: 'Broker 地址约束',
+                      helperText: 'host:port，多个以逗号分隔；留空时由部署材料提供。',
+                    ),
+                    onChanged: (value) => setting = value,
+                    validator: (_) => setting.trim().isNotEmpty &&
+                            !ServiceKafkaBroker.acceptsBootstrap(setting.trim())
+                        ? '请填写有效的 host:port 地址列表'
+                        : null,
+                  )
+                else TextFormField(
                   initialValue: setting,
                   decoration: InputDecoration(
-                    labelText: broker
-                        ? 'Broker 地址约束'
-                        : type?.settingLabel ?? '调用用途或备注',
-                    helperText: broker
-                        ? 'host:port，多个以逗号分隔；留空时由部署材料提供。'
-                        : '请输入公开的逻辑名称或材料别名。',
+                    labelText: type?.settingLabel ?? '调用用途或备注',
+                    helperText: '请输入公开的逻辑名称或材料别名。',
                   ),
                   onChanged: (value) => setting = value,
-                  validator: (value) =>
-                      broker &&
-                          setting.trim().isNotEmpty &&
-                          !ServiceKafkaBroker.acceptsBootstrap(setting.trim())
-                      ? '请填写有效的 host:port 地址列表'
-                      : null,
                 ),
                 if (broker)
                   TextFormField(
@@ -2021,10 +2089,16 @@ class ArchitectureBoardInspector extends StatelessWidget {
       children: [
         _title(context, '生成条件'),
         if (readiness.ready) const Text('当前设计已准入。生成与独立运行仍需各自验收。'),
-        for (final issue in readiness.blockers)
+        for (final (index, issue) in readiness.blockers.indexed)
           ListTile(
+            key: ValueKey('board-blocker:$index'),
             contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              Icons.error_outline,
+              color: Theme.of(context).colorScheme.error,
+            ),
             title: Text(issue.message),
+            subtitle: Text(boardIssueHint(issue)),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => onIssue(issue),
           ),

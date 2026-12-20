@@ -87,6 +87,7 @@ class ProjectRequirementsStep extends StatelessWidget {
   final bool hasExistingDesign;
   final VoidCallback? onDescribe;
   final VoidCallback? onStartBlank;
+  final VoidCallback? onResumeBoard;
   final VoidCallback? onOpenBlueprint;
   final VoidCallback? onContinueDraft;
   final bool showQuickStart;
@@ -141,6 +142,7 @@ class ProjectRequirementsStep extends StatelessWidget {
     this.hasExistingDesign = false,
     this.onDescribe,
     this.onStartBlank,
+    this.onResumeBoard,
     this.onOpenBlueprint,
     this.onContinueDraft,
     this.showQuickStart = false,
@@ -167,10 +169,21 @@ class ProjectRequirementsStep extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              FilledButton.tonalIcon(
-                onPressed: onStartBlank,
-                icon: const Icon(Icons.add),
-                label: const Text('从空白开始'),
+              if (onResumeBoard != null)
+                FilledButton.icon(
+                  key: const ValueKey('resume-architecture-board'),
+                  onPressed: onResumeBoard,
+                  icon: const Icon(Icons.schema_outlined),
+                  label: const Text('继续编辑画板'),
+                ),
+              Tooltip(
+                message: '新建空白架构画板',
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey('start-blank-board'),
+                  onPressed: onStartBlank,
+                  icon: const Icon(Icons.add_box_outlined),
+                  label: const Text('从空白开始'),
+                ),
               ),
               TextFieldTapRegion(
                 child: OutlinedButton.icon(
